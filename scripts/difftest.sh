@@ -4,7 +4,7 @@
 # and exit code. Any difference, build failure or crash makes the script exit 1.
 #
 # Overridable from the environment:
-#   PIPELINE  passes run by the custom build (default: custom-strength-red,custom-dce)
+#   PIPELINE  passes run by the custom build (default: loop-simplify,custom-opt)
 #   PLUGIN    path to libCustomOptPass.so      CLANG / OPT   tool names
 #   WORK      scratch directory for IR and binaries (default: build/difftest)
 set -u
@@ -13,7 +13,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLANG=${CLANG:-clang-18}
 OPT=${OPT:-opt-18}
 PLUGIN=${PLUGIN:-$ROOT/build/lib/libCustomOptPass.so}
-PIPELINE=${PIPELINE:-custom-strength-red,custom-dce}
+PIPELINE=${PIPELINE:-loop-simplify,custom-opt}
 WORK=${WORK:-$ROOT/build/difftest}
 
 if [ ! -f "$PLUGIN" ]; then
@@ -59,8 +59,10 @@ for src in "${sources[@]}"; do
     continue
   fi
 
-  # 3. Custom pipeline. ",verify" makes opt fail if our passes produce invalid IR.
-  if ! "$OPT" -load-pass-plugin="$PLUGIN" -passes="$PIPELINE,verify" -S \
+  # 3. Custom pipeline. loop-simplify first (a no-op after step 2, kept so the pipeline is
+  #    self-contained). -verify-each verifies after every pass, so a bad intermediate state
+  #    is blamed on the pass that made it; ",verify" is one explicit final check.
+  if ! "$OPT" -load-pass-plugin="$PLUGIN" -verify-each -passes="$PIPELINE,verify" -S \
       "$d/ssa.ll" -o "$d/opt.ll" 2> "$d/opt-custom.err"; then
     report_fail "$name" "custom pipeline '$PIPELINE' failed (see $d/opt-custom.err)"
     continue
