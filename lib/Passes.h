@@ -34,9 +34,10 @@ struct DCECrossCheckPass : llvm::PassInfoMixin<DCECrossCheckPass> {
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
 };
 
-// custom-licm (analysis only for now): finds the loop-invariant instructions that
-// could be hoisted into each loop preheader and prints them to stderr.
-// Never changes the IR, so it returns PreservedAnalyses::all().
+// custom-licm: moves loop-invariant instructions that are safe to speculate and
+// do not read memory into each loop's preheader, innermost loop first, and
+// prints each move to stderr. Returns all() if nothing moved, otherwise
+// preserves the CFG analyses only.
 struct LICMPass : llvm::PassInfoMixin<LICMPass> {
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
 };

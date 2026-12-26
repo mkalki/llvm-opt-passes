@@ -1,17 +1,27 @@
-// custom-licm, Prompt 6: ANALYSIS ONLY. It never changes the IR.
+// custom-licm: hoists loop-invariant, safe instructions into the preheader.
 //
 //   LI = LoopInfo, DT = DominatorTree (both from the FunctionAnalysisManager)
 //   for each loop L, innermost first:
 //     preheader = L->getLoopPreheader()
 //     if there is none: print why, skip L                         (E21)
-//     set = {}
+//     set = {}                                       (phase 1: no IR changes)
 //     repeat until nothing is added:                              (fixed point)
 //       for each instruction I in L:
 //         if I may be hoisted by kind (not a PHI or terminator, no memory read,
 //            no side effects, safe to speculate)
 //         and every operand is "available" in the preheader:
 //           add I to set
-//     print every instruction in set as "would hoist"
+//     for each I in set, in the order it was added:  (phase 2: move)
+//       print "hoist", move I to just before the preheader's terminator
+//   nothing moved in any loop? -> all()  else -> preserve CFG analyses
+//
+// The set is in dependency order (an instruction is added only after all its
+// in-loop operands), so moving in that order keeps every definition above its
+// users in the preheader.
+//
+// Innermost first matters (E28): an instruction moved into an inner loop's
+// preheader is now in a block of the outer loop, so the outer loop's own
+// sweep can move it again, up to the outer preheader.
 //
 // An operand is available in the preheader if it is not an instruction
 // (constant, argument, global), or an instruction outside L that dominates the
@@ -52,10 +62,10 @@ bool mayHoistByKind(const Instruction &I) {
 
 // Is the value Op usable at the end of the preheader, given what we have
 // decided to hoist so far?
-bool isAvailable(const Value *Op, const Loop &L, const DominatorTree &DT,
+bool isAvailable(Value *Op, const Loop &L, const DominatorTree &DT,
                  const Instruction *PreheaderTerm,
-                 const SetVector<const Instruction *> &Set) {
-  const auto *OpInst = dyn_cast<Instruction>(Op);
+                 const SetVector<Instruction *> &Set) {
+  auto *OpInst = dyn_cast<Instruction>(Op);
   if (!OpInst)
     return true; // constant, argument, global
   if (L.contains(OpInst))
@@ -66,20 +76,20 @@ bool isAvailable(const Value *Op, const Loop &L, const DominatorTree &DT,
   return DT.dominates(OpInst, PreheaderTerm);
 }
 
-// Fixed point over the loop's instructions. The result is in dependency order:
-// an instruction comes after every instruction it uses, which is the order
-// the later hoisting step needs.
-SetVector<const Instruction *> findHoistable(const Loop &L, const DominatorTree &DT,
-                                             const Instruction *PreheaderTerm) {
-  SetVector<const Instruction *> Set;
+// Phase 1. Fixed point over the loop's instructions. The result is in
+// dependency order: an instruction comes after every instruction it uses,
+// which is the order phase 2 moves them in.
+SetVector<Instruction *> findHoistable(const Loop &L, const DominatorTree &DT,
+                                       const Instruction *PreheaderTerm) {
+  SetVector<Instruction *> Set;
   bool Added = true;
   while (Added) {
     Added = false;
     // Nothing is modified here, so iterating the blocks is safe. L.blocks()
-    // includes the blocks of inner loops, so an instruction of an inner loop
-    // that is invariant in the outer loop too is found for the outer loop.
-    for (const BasicBlock *BB : L.blocks())
-      for (const Instruction &I : *BB) {
+    // includes the blocks of inner loops (and their preheaders), so an
+    // instruction already moved to an inner preheader is seen again here.
+    for (BasicBlock *BB : L.blocks())
+      for (Instruction &I : *BB) {
         if (Set.count(&I) || !mayHoistByKind(I))
           continue;
         bool AllAvailable = all_of(I.operands(), [&](const Use &U) {
@@ -112,7 +122,7 @@ PreservedAnalyses custom::LICMPass::run(Function &F, FunctionAnalysisManager &AM
   // getLoopsInPreorder lists every loop, a parent before its children.
   // Reversed, every child comes before its parent: innermost first.
   auto Loops = LI.getLoopsInPreorder();
-  unsigned Skipped = 0, WouldHoist = 0;
+  unsigned Skipped = 0, Hoisted = 0;
   for (Loop *L : reverse(Loops)) {
     errs() << "licm:   loop ";
     printBlock(L->getHeader());
@@ -132,18 +142,31 @@ PreservedAnalyses custom::LICMPass::run(Function &F, FunctionAnalysisManager &AM
     printBlock(Preheader);
     errs() << "\n";
 
-    // getTerminator returns the last instruction of the block; hoisted code
-    // would be inserted right before it.
-    auto Set = findHoistable(*L, DT, Preheader->getTerminator());
+    // getTerminator returns the last instruction of the block (the branch to
+    // the header); hoisted code is inserted right before it.
+    Instruction *PreheaderTerm = Preheader->getTerminator();
+    auto Set = findHoistable(*L, DT, PreheaderTerm);
     if (Set.empty())
       errs() << "licm:     nothing to hoist\n";
-    for (const Instruction *I : Set)
-      errs() << "licm:     would hoist:" << *I << "\n";
-    WouldHoist += Set.size();
+
+    // Phase 2. The set is complete, so moving now cannot affect the scan.
+    for (Instruction *I : Set) {
+      errs() << "licm:     hoist:" << *I << "\n";
+      // moveBefore unlinks I from its block and re-inserts it just before
+      // PreheaderTerm. I keeps its operands and its users (same Value), so no
+      // replaceAllUsesWith is needed. No block or edge changes.
+      I->moveBefore(PreheaderTerm);
+    }
+    Hoisted += Set.size();
   }
 
   errs() << "licm: @" << F.getName() << ": " << Loops.size() << " loops, " << Skipped
-         << " skipped, " << WouldHoist << " would hoist\n";
-  // Nothing was changed, so every analysis is still valid.
-  return PreservedAnalyses::all();
+         << " skipped, " << Hoisted << " hoisted\n";
+  if (Hoisted == 0)
+    return PreservedAnalyses::all(); // nothing moved (E38)
+  // Instructions moved between existing blocks; the CFG is unchanged, so
+  // DominatorTree and LoopInfo stay valid. Every other analysis is invalidated.
+  PreservedAnalyses PA;
+  PA.preserveSet<CFGAnalyses>();
+  return PA;
 }
