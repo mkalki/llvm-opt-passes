@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` exists as an analysis only: it prints what it would hoist and changes nothing (29 lit tests pass in total); hoisting is not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` is not built yet.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -28,7 +28,7 @@ motion, tested with lit/FileCheck and differential testing and measured on bench
 - ✅ Build a plugin that loads into `opt-18` without rebuilding LLVM (verified by `lit -v test`, `custom-nop.ll`)
 - ✅ Strength reduction (`mul`, `udiv`, `urem` by powers of two) (verified by `lit -v test`, `sr-e6` to `sr-e14`)
 - ✅ Dead code elimination with a worklist (verified by `lit -v test`, `dce-e15` to `dce-e20`, `dce-crosscheck`, `dce-vs-llvm-dce`)
-- 🚧 Loop-invariant code motion with explicit safety rules
+- ✅ Loop-invariant code motion with explicit safety rules (verified by `lit -v test`, `licm-e21` to `licm-e29`, `licm-e38`; `scripts/licm-vs-llvm.sh`)
 - 🚧 Prove correctness with FileCheck, idempotence, verification and differential tests
 - 🚧 Measure the effect honestly on PolyBench kernels and integer kernels
 
@@ -86,8 +86,12 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ⚠️ Dead phi cycles are NOT removed; `dce-e19-phi-cycle.ll` records this (LLVM's `dce` keeps them too, `adce` removes them)
 
 ### 4. **Loop-Invariant Code Motion** (`custom-licm`)
-- ✅ Invariance analysis: prints what it would hoist to stderr, innermost loop first, skips loops without a preheader, returns `PreservedAnalyses::all()` (verified by `lit -v test`, `licm-e21`, `licm-e23`, `licm-e24`, `licm-e25`, `licm-e28`, `licm-analysis-only`)
-- 🚧 Hoisting into the preheader, only for safe, non-memory-reading instructions
+- ✅ Hoisting into the preheader, innermost loop first, in dependency order; skips loops without a preheader; each move is printed to stderr (verified by `lit -v test`, `licm-e21`, `licm-e23`, `licm-e24`, `licm-e28`)
+- ✅ Moved only if not a PHI or terminator, no memory read, no side effects, and `isSafeToSpeculativelyExecute`. Kept in the loop: division by a value that may be zero or by -1 in a loop that may run zero times, loads (also when a store may overwrite them), opaque and non-speculatable calls, anything using the induction variable (verified by `lit -v test`, `licm-e22`, `licm-e25`, `licm-e26`, `licm-e27`, `licm-e29`)
+- ✅ Returns `PreservedAnalyses::all()` if nothing moved, otherwise preserves CFG analyses only: DominatorTree and LoopInfo stay cached (verified by `lit -v test`, `licm-e38-preserved`)
+- ✅ Output verifies and a second run changes nothing (verified by `lit -v test`, every `licm-e2*` file)
+- ✅ No hoist that LLVM's `licm` refuses: 0 on 16 loop-simplified inputs (verified by `scripts/licm-vs-llvm.sh`)
+- ⚠️ More conservative than LLVM: `sdiv %a, %d` in the loop header stays, LLVM hoists it (`licm-e22-zero-trip.ll`, `@div_in_header`)
 
 ### 5. **Combined Pipeline** (`custom-opt`)
 - 🚧 Strength reduction, then LICM, then DCE; correct `PreservedAnalyses`
@@ -122,12 +126,35 @@ before                              after
 ret i32 %b                          ret i32 %b
 ```
 
+### LICM: find the movable set, then move it
+```
+for each loop L, innermost first:
+  no preheader? ──► skip, print "skipped, no preheader"
+  repeat until nothing is added:                      (phase 1: no IR changes)
+    for each I in L (inner-loop blocks included):
+      PHI or terminator? reads memory? side effects? not speculatable? ── yes ──► stays
+      every operand a constant/argument, defined outside L, or already in set? ── yes ──► add I to set
+  for each I in set, in the order added:               (phase 2)
+    I.moveBefore(preheader terminator)
+nothing moved? ► PreservedAnalyses::all()  else ► preserve CFG analyses only
+```
+Real run (`opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-licm,verify' -S test/licm-e22-zero-trip.ll`), `@zero_trip_while`:
+```
+before (body of a while loop)       after
+                                    entry:  %ok    = add i32 %a, 1
+                                            %bycst = sdiv i32 %a, 8
+body:  %ok    = add i32 %a, 1       body:   %q     = sdiv i32 %a, %d   (stays: %d may be 0)
+       %q     = sdiv i32 %a, %d             %neg   = sdiv i32 %a, -1   (stays: INT_MIN / -1)
+       %neg   = sdiv i32 %a, -1
+       %bycst = sdiv i32 %a, 8
+```
+
 🚧 Still to come:
 
 | Flow | Status |
 |---|---|
 | DCE worklist: pop, check dead, queue operands, erase | ✅ `lib/SimpleDCE.cpp` |
-| LICM decision tree: invariant? speculatable? reads memory? | 🚧 planned |
+| LICM decision tree: invariant? speculatable? reads memory? | ✅ `lib/SimpleLICM.cpp` |
 | Pass order in `custom-opt` | 🚧 planned |
 
 ## 🚀 Getting Started
@@ -145,7 +172,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (29 tests pass).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (33 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -162,7 +189,7 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 🚧 Examples with real before and after IR are added as the passes are built.
 
 ## 🧪 Testing
-✅ `lit -v test` runs one file per edge case. Every strength-reduction test also runs `verify` on the output.
+✅ `lit -v test` runs one file per edge case. Every strength-reduction and LICM test also runs `verify` on the output; every `licm-e2*` test also checks that a second run changes nothing.
 
 | Test file | Checks | Kind |
 |---|---|---|
@@ -187,12 +214,16 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `dce-e20-erase-order.ll` | repeated operand, long chain, user before definition in block order; second run changes nothing | positive |
 | `dce-crosscheck.ll` | our verdict vs `isInstructionTriviallyDead`, per instruction | cross-check |
 | `dce-vs-llvm-dce.ll` | `custom-dce` output identical to `-passes=dce` | cross-check |
-| `licm-e23-invariant-ops.ll` | invariant `add`/`mul`/`shl`/`icmp`/GEP reported; divisor that may be zero, load, opaque call, dependents of them not reported | positive, negative |
-| `licm-e24-chain.ll` | chain `t1 = a+b; t2 = t1*c` reported in dependency order; chain broken by a load | positive, negative |
-| `licm-e25-induction-var.ll` | the loop PHI and everything computed from it not reported; a PHI of invariants not reported | negative |
-| `licm-e21-no-preheader.ll` | two outside predecessors, guarded loop, inner loop without preheader: skipped and reported | negative |
-| `licm-e28-nested.ll` | inner loop printed before outer; inner-only vs both-level invariants; three-deep nest; sibling loops | positive, negative |
-| `licm-analysis-only.ll` | IR identical before and after; no analysis invalidated; function without loops | positive |
+| `licm-e21-no-preheader.ll` | two outside predecessors, guarded loop: skipped, nothing moved; inner loop without preheader skipped, outer loop still hoists | negative, positive |
+| `licm-e22-zero-trip.ll` | while loop: `sdiv`/`srem`/`udiv`/`urem` by `%d` and `sdiv` by -1 stay, `sdiv` by 8 moves; `sdiv` by `%d` in the header stays | positive, negative |
+| `licm-e23-invariant-ops.ll` | invariant `add`/`mul`/`shl`/`icmp`/GEP moved; divisor that may be zero, load, opaque call, their users stay | positive, negative |
+| `licm-e24-chain.ll` | chain `t1 = a+b; t2 = t1*c` moved in dependency order, also across blocks; chain broken by a load | positive, negative |
+| `licm-e25-induction-var.ll` | the loop PHI and everything computed from it stay; a PHI of invariants stays | negative |
+| `licm-e26-loads.ll` | load with a store that may (or does) overwrite it stays; dereferenceable load with a store to it stays; load from a never-written constant stays | negative |
+| `licm-e27-calls.ll` | opaque call and `memory(none)` non-speculatable call stay; `llvm.smax` moves | positive, negative |
+| `licm-e28-nested.ll` | inner preheader first, then outer; inner-only invariant stays in the inner preheader; three-deep nest; sibling loops | positive, negative |
+| `licm-e29-multi-exit.ll` | loop with a `break`: `mul` moves, `udiv` by `%d` after the break stays | positive, negative |
+| `licm-e38-preserved.ll` | changing run: only ScalarEvolution invalidated, DominatorTree/LoopInfo kept; nothing moved (with or without a loop): nothing invalidated | positive |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
 
@@ -209,7 +240,11 @@ Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may n
 | `widths.c` | `uint64_t` ops (i64) and 16-bit values computed in 32 bits |
 
 Programs use unsigned arithmetic for anything that can wrap and are built with `-Wall -Wextra -Werror` (E33). They also ran clean under `-fsanitize=undefined,address` (run by hand, not part of the script).
-🚧 Planned: idempotence (run twice equals once) for every pass, cross-check against LLVM's own `licm`.
+✅ Also run with `custom-licm` in the pipeline: `PIPELINE=custom-licm` and `PIPELINE=custom-strength-red,custom-licm,custom-dce`, 6 passed, 0 failed each (verified by `scripts/difftest.sh`). ⚠️ The "IR changed" note on each line is always printed: `cmp` also sees the `; ModuleID` line, which always differs. Not fixed yet.
+
+### Cross-check against LLVM's `licm` (E40)
+✅ `scripts/licm-vs-llvm.sh` (verified: 47 hoists by `custom-licm`, 0 not done by LLVM's `licm`). Each `test/licm-*.ll` and each `test/difftest/*.c` (after `mem2reg`) is loop-simplified once; `-passes=licm` runs on it, then `custom-licm` runs on LLVM's output. Anything still hoisted there is a hoist LLVM did not do. With the speculation check deliberately removed, the script reports 12 such hoists and exits 1. Instructions that LLVM's `licm` deletes as dead or sinks are not compared.
+🚧 Planned: idempotence (run twice equals once) for `custom-strength-red`, `custom-dce` and `custom-opt`.
 
 ## 📈 Benchmarks and Results
 _No measurements yet._ Results appear here only from `bench/results.md`, with machine, LLVM version and commands.
@@ -220,7 +255,7 @@ Expectation to verify, not a result: LICM may reduce dynamic instruction counts 
 🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `lib/SimpleLICM.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `scripts/licm-vs-llvm.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
 🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
@@ -228,7 +263,7 @@ llvm-opt-passes/
 ├── lib/ (Plugin.cpp, Passes.h, NopPass.cpp, StrengthReduction.cpp, SimpleDCE.cpp, SimpleLICM.cpp)
 ├── test/ (lit.cfg.py, *.ll, difftest/)
 ├── bench/ (kernels/, run.sh, count_ir.py, results.md)
-├── scripts/difftest.sh
+├── scripts/ (difftest.sh, licm-vs-llvm.sh)
 └── .github/workflows/ci.yml
 ```
 
@@ -240,8 +275,8 @@ llvm-opt-passes/
 Signed division rounds toward zero (-7 / 2 = -3) but an arithmetic shift rounds toward negative infinity (-7 >> 1 = -4). ✅ `sr-e11-signed-untouched.ll` checks that `sdiv i32 -7, 2` stays (verified by `lit -v test`).
 
 ### 3. **Why does LICM never hoist loads or divisions?**
-A load can change if a store in the loop writes the same address, which needs alias analysis. A division can trap, and the preheader runs even if the loop body never would.
-🚧 Negative tests are planned.
+A load can change if a store in the loop writes the same address, which needs alias analysis. A division can trap, and the preheader runs even if the loop body never would. A division by a constant other than 0 and -1 is safe and does move.
+✅ `licm-e26-loads.ll` keeps loads, including one that `isSafeToSpeculativelyExecute` alone would allow; `licm-e22-zero-trip.ll` keeps `sdiv`/`srem`/`udiv`/`urem` by `%d` (verified by `lit -v test`).
 
 ## ⚠️ Limitations
 - ⚠️ Function passes only; no alias analysis, so loads are never hoisted
@@ -269,3 +304,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 4 | `custom-dce` worklist pass, `custom-dce-crosscheck` (compares with `isInstructionTriviallyDead`), 9 test files (E15 to E20) | `lit -v test` (23 passed) |
 | 5 | `scripts/difftest.sh` and 6 C programs in `test/difftest/`; baseline vs `custom-strength-red,custom-dce` | `scripts/difftest.sh` (6 passed) |
 | 6 | `custom-licm` analysis only (LoopInfo, DominatorTree, preheader check, fixed-point set, prints to stderr); 6 test files (E21, E23, E24, E25, E28) | `lit -v test` (29 passed) |
+| 7 | `custom-licm` hoists into the preheader (`moveBefore`), preserves CFG analyses when it changes; 4 new test files (E22, E26, E27, E29), `licm-analysis-only.ll` → `licm-e38-preserved.ll`; `scripts/licm-vs-llvm.sh` (E40) | `lit -v test` (33 passed), `scripts/licm-vs-llvm.sh` (0 extra hoists) |

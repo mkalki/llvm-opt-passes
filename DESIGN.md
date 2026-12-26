@@ -109,3 +109,31 @@
 - **Decision:** keep the repeat-until-no-change loop although one sweep passes every test (LoopInfo block order is
   reverse postorder today). **Trade-off:** one extra sweep per loop; no dependence on undocumented order.
 - **Decision:** the pass returns `all()`; it changes nothing.
+## Step 7: LICM hoisting
+- **Decision:** two phases per loop. Phase 1 is the unchanged Step 6 fixed point; phase 2 calls
+  `moveBefore(preheader terminator)` on each instruction of the set, in set order. **Alternative:** move each
+  instruction as soon as it qualifies. Rejected: it mutates a block while iterating it, and the result would
+  depend on block visiting order. **Trade-off:** none worth measuring; the set already exists.
+- **Decision:** set order is the move order. An instruction enters the set only after all its in-loop operands,
+  so moving in that order keeps every definition above its users in the preheader. **Alternative:** sort by
+  dominance afterwards. Rejected: extra code for an order we already have.
+- **Decision:** keep scanning inner-loop blocks from the outer loop (Step 6). With real moves this is what makes
+  E28 work: the inner preheader is a block of the outer loop, so an instruction moved there is found again and
+  moves on to the outer preheader. **Trade-off:** an instruction invariant at depth d moves d times.
+- **Decision:** return `all()` only if no loop in the function moved anything, else `preserveSet<CFGAnalyses>()`.
+  `moveBefore` changes no block and no edge, so DominatorTree and LoopInfo stay valid. **Alternative:** `none()`.
+  Rejected: forces both to be recomputed for nothing. `licm-e38-preserved.ll` checks that ScalarEvolution is
+  invalidated and DominatorTree/LoopInfo are not, and that nothing is invalidated when nothing moved.
+- **Decision:** debug locations of hoisted instructions are kept as they are. **Alternative:** LLVM's
+  `updateLocationAfterHoist()`. Rejected for now: one more API with no test input that has debug info.
+  **Trade-off:** a debugger may show a hoisted line as belonging to the loop.
+- **Decision:** `licm-analysis-only.ll` renamed to `licm-e38-preserved.ll`. Its assertion "IR identical" is false by
+  design now; its two functions are kept, a third (loop with nothing to move) is added.
+- **Decision:** E40 is checked by `scripts/licm-vs-llvm.sh`: loop-simplify each input once, run `-passes=licm`
+  on it, then run `custom-licm` on LLVM's output; anything we still hoist is a hoist LLVM did not do.
+  **Alternative:** diff the two outputs. Rejected: LLVM's licm also deletes dead instructions, promotes stores
+  and sinks, so the outputs differ for reasons unrelated to hoisting. **Trade-off:** an instruction LLVM deleted
+  or sank is not compared at all.
+- **Decision:** zero-trip safety comes only from `isSafeToSpeculativelyExecute`. **Alternative:** also accept an
+  instruction that is guaranteed to execute once the loop is entered (what LLVM does). Rejected: more analysis.
+  **Trade-off:** `sdiv %a, %d` in the loop header stays; LLVM hoists it (`licm-e22-zero-trip.ll`, `@div_in_header`).

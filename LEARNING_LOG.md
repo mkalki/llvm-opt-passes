@@ -102,3 +102,26 @@
   needs a second sweep. I kept the loop so correctness does not depend on that undocumented order.
 - Making the pass return `none()` made `licm-analysis-only.ll` fail, so that test can fail.
 - Tooling: ninja on /mnt/c takes about a minute per build; output came back only through a file.
+
+## Step 7: LICM hoisting
+- Hoisting is the Step 6 list plus one call: `I->moveBefore(preheader->getTerminator())`. The instruction keeps
+  its operands and users, so there is no `replaceAllUsesWith` and nothing is erased.
+- Moving in the order the set was built is enough: an instruction only got into the set after its operands did.
+- Nested loops work because loops are done innermost first and the inner preheader belongs to the outer loop. In
+  `three_deep`, `%x3` moves three times, one level per loop.
+- The preheader runs even when the loop body runs zero times. `sdiv %a, %d` in the body of a `while` loop would
+  trap in the preheader when `n = 0` and `d = 0`, which the original program never does.
+  `isSafeToSpeculativelyExecute` says no to it; with that check removed, 3 tests fail.
+- `isSafeToSpeculativelyExecute` alone already refuses most loads (the pointer is not known to be valid). The
+  load it accepts is one from a `dereferenceable` pointer. If the loop stores to that pointer, only
+  `mayReadFromMemory` stops a wrong hoist. With that check removed, `@deref_overwritten` hoisted the load and its
+  add, the running counter bug.
+- `-debug-pass-manager` after a run that moved something shows `Invalidating analysis: ScalarEvolutionAnalysis`
+  and no recomputation of the dominator tree or loop info. That is what `preserveSet<CFGAnalyses>()` means.
+- LLVM's `licm` does more than hoist (it deletes dead code, promotes stores, sinks), so comparing outputs directly
+  is useless. Running our pass on LLVM's output and asking "would we still hoist anything?" is a clean question.
+  Answer on 16 inputs: 0. With the speculation check removed: 12, all divisions and their users.
+- LLVM hoists `sdiv %a, %d` from the loop header, we do not: the header runs whenever the preheader does, which
+  LLVM proves and we do not try to.
+- Found while checking: `scripts/difftest.sh` prints "IR changed" for every program, because `cmp` sees the
+  `; ModuleID` line, which always differs. Not fixed in this step.
