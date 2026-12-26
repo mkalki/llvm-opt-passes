@@ -26,7 +26,8 @@ add_library(CustomOptPass MODULE
   lib/Plugin.cpp
   lib/NopPass.cpp
   lib/StrengthReduction.cpp
-  lib/SimpleDCE.cpp)
+  lib/SimpleDCE.cpp
+  lib/SimpleLICM.cpp)
 
 # E2: apt LLVM is built without RTTI; a plugin with RTTI fails to load in opt.
 if(NOT LLVM_ENABLE_RTTI)

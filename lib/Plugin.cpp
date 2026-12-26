@@ -29,6 +29,10 @@ extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginIn
                     FPM.addPass(custom::DCECrossCheckPass());
                     return true;
                   }
+                  if (Name == "custom-licm") {
+                    FPM.addPass(custom::LICMPass());
+                    return true;
+                  }
                   return false; // E3: unknown name, let opt report it
                 });
           }};
