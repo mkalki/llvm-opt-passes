@@ -29,3 +29,11 @@
   catch which bug. Also: check that the mutant actually compiled before trusting the result.
 - FileCheck: `CHECK-LABEL` splits the output into blocks per function; `--implicit-check-not` checks the whole
   output, and its pattern must not accidentally match the file name in `source_filename`.
+
+## Step 3: udiv and urem by a power of two
+- Unsigned divide by 2^k drops the low k bits, which is a LOGICAL shift right: `lshr` fills with zeros. `urem` by 2^k keeps only those low k bits: `and x, 2^k - 1`.
+- Signed values break this. -7 is 0xFFFFFFF9. `ashr` by 1 gives 0xFFFFFFFC = -4, but `sdiv -7, 2` is -3 (rounds toward zero). `lshr` gives 2147483644, which is wrong for signed. `srem -7, 2` is -1 but `and -7, 1` is 1. They agree only for non-negative x, or when x is an exact multiple.
+- `udiv x, 0` is not a power of two so it is untouched; `udiv`/`urem` by 1 is left alone like `mul` by 1.
+- `udiv`/`urem` are NOT commutative: only a constant on the right is rewritten; `udiv 8, x` is not a shift.
+- Mutation testing again: removing udiv/urem failed `sr-e11-udiv-urem`; accepting `sdiv` failed `sr-e11-signed-untouched`.
+- cmd.exe mangles inline Python, `>` redirects and `^` characters (it dropped the caret from 2^k and created stray files named after code fragments, which I deleted). Write files with the editor tool, run scripts in WSL.

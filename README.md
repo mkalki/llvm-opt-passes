@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` by a power of two → `shl`) work, verified by `lit -v test` (11 tests pass). DCE and LICM are not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (14 tests pass). DCE and LICM are not built yet.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -26,7 +26,7 @@ motion, tested with lit/FileCheck and differential testing and measured on bench
 ## 🎯 Overview
 ### Core Goals
 - ✅ Build a plugin that loads into `opt-18` without rebuilding LLVM (verified by `lit -v test`, `custom-nop.ll`)
-- 🚧 Strength reduction (`mul`, `udiv`, `urem` by powers of two): `mul` done, `udiv`/`urem` planned
+- ✅ Strength reduction (`mul`, `udiv`, `urem` by powers of two) (verified by `lit -v test`, `sr-e6` to `sr-e14`)
 - 🚧 Dead code elimination with a worklist
 - 🚧 Loop-invariant code motion with explicit safety rules
 - 🚧 Prove correctness with FileCheck, idempotence, verification and differential tests
@@ -76,7 +76,8 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ✅ `mul x, 2^k` → `shl x, k` for k ≥ 1, scalar integers i8 to i128, constant on either side (verified by `lit -v test`, `sr-e6`, `sr-e7`, `sr-e8`, `sr-e13`, `sr-e14`)
 - ✅ Not rewritten: `mul` by 0, 1, 3, -8 or a variable, vector `mul`, `fmul` (verified by `lit -v test`, `sr-e4`, `sr-e5`, `sr-e10-vector`, `sr-e10-float`)
 - ✅ `nsw`/`nuw` flags are dropped on the new `shl` (verified by `lit -v test`, `sr-e9`)
-- 🚧 `udiv x, 2^k` → `lshr`, `urem x, 2^k` → `and`; `sdiv` and `srem` deliberately untouched
+- ✅ `udiv x, 2^k` → `lshr x, k` and `urem x, 2^k` → `and x, 2^k - 1`, including i8 and i128; `exact` is dropped (verified by `lit -v test`, `sr-e11-udiv-urem`)
+- ✅ Not rewritten: `sdiv`/`srem` (including `sdiv -7, 2`), `udiv`/`urem` by 0, 1, 3, -8, a variable, a constant dividend, and vector operands (verified by `lit -v test`, `sr-e11-signed-untouched`, `sr-e12-udiv-not-pow2`)
 
 ### 3. **Dead Code Elimination** (`custom-dce`)
 - 🚧 Worklist removal of instructions that are unused and side-effect free
@@ -89,7 +90,7 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - 🚧 Strength reduction, then LICM, then DCE; correct `PreservedAnalyses`
 
 ### 6. **Correctness Checks**
-- ✅ lit/FileCheck tests for strength reduction of `mul`, including negative tests (verified by `lit -v test`)
+- ✅ lit/FileCheck tests for strength reduction of `mul`, `udiv` and `urem`, including negative tests (verified by `lit -v test`)
 - 🚧 Differential tests (baseline vs optimized output)
 - 🚧 Idempotence and IR verification tests for every pass
 
@@ -100,12 +101,14 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 ### Strength reduction: collect first, then rewrite
 ```
 for each instruction I in F:                 (phase 1: no IR changes)
-  I is "mul"?  type is scalar integer?  ── no ──► skip
+  I is "mul", "udiv" or "urem"?  type is scalar integer?  ── no ──► skip (sdiv, srem end here)
   operand 1 is ConstantInt 2^k, k >= 1?  ── yes ─► remember (I, x = operand 0, k)
-  operand 0 is ConstantInt 2^k, k >= 1?  ── yes ─► remember (I, x = operand 1, k)
-for each remembered (I, x, k):               (phase 2)
-  shl = IRBuilder(before I).CreateShl(x, k)  (x re-read from I now)
-  I.replaceAllUsesWith(shl);  I.eraseFromParent()
+  I is "mul" and operand 0 is ConstantInt 2^k, k >= 1?  ── yes ─► remember (I, x = operand 1, k)
+for each remembered (I, x, k):               (phase 2, x re-read from I now)
+  mul  ► new = IRBuilder(before I).CreateShl(x, k)
+  udiv ► new = IRBuilder(before I).CreateLShr(x, k)
+  urem ► new = IRBuilder(before I).CreateAnd(x, 2^k - 1)
+  I.replaceAllUsesWith(new);  I.eraseFromParent()
 nothing remembered? ► PreservedAnalyses::all()  else ► preserve CFG analyses only
 ```
 Real run (`opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes=custom-strength-red -S chain.ll`):
@@ -139,7 +142,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (11 tests pass).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (14 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -170,6 +173,9 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `sr-e10-vector.ll`, `sr-e10-float.ll` | vector `mul` and `fmul` untouched | negative |
 | `sr-e13-multi-chain.ll` | several muls, a chain, two blocks: all rewritten | positive |
 | `sr-e14-unused.ll` | unused `mul` rewritten, IR still valid | positive |
+| `sr-e11-udiv-urem.ll` | `udiv` → `lshr`, `urem` → `and` (i8, i32, 2^31, i128, `exact`, a chain) | positive |
+| `sr-e11-signed-untouched.ll` | `sdiv -7, 2`, `sdiv`, `srem`, `sdiv exact` untouched | negative |
+| `sr-e12-udiv-not-pow2.ll` | `udiv`/`urem` by 0, 1, 3, -8, a variable, a constant dividend, a vector: untouched | negative |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
 🚧 Planned: idempotence (run twice equals once) for every pass, differential tests on C programs, cross-checks against LLVM's own `dce` and `licm`.
@@ -200,7 +206,7 @@ llvm-opt-passes/
 `clang -O0` keeps locals in `alloca` slots. `mem2reg` promotes them to SSA values and phis, so def-use chains are visible without alias analysis.
 
 ### 2. **Why is `sdiv x, 2` not rewritten to `ashr x, 1`?**
-Signed division rounds toward zero (-7 / 2 = -3) but an arithmetic shift rounds toward negative infinity (-7 >> 1 = -4). 🚧 A test for this is planned.
+Signed division rounds toward zero (-7 / 2 = -3) but an arithmetic shift rounds toward negative infinity (-7 >> 1 = -4). ✅ `sr-e11-signed-untouched.ll` checks that `sdiv i32 -7, 2` stays (verified by `lit -v test`).
 
 ### 3. **Why does LICM never hoist loads or divisions?**
 A load can change if a store in the loop writes the same address, which needs alias analysis. A division can trap, and the preheader runs even if the loop body never would.
@@ -228,3 +234,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 0 | Documents and plan only | n/a |
 | 1 | CMake plugin build, `custom-nop`, lit config, one lit test | `lit -v test` |
 | 2 | `custom-strength-red` for `mul` by 2^k → `shl`, 10 edge-case test files | `lit -v test` (11 passed) |
+| 3 | `udiv` by 2^k → `lshr`, `urem` by 2^k → `and`; `sdiv`/`srem` untouched; 3 test files (E11, E12) | `lit -v test` (14 passed) |

@@ -37,3 +37,10 @@
   **Alternative:** a `CHECK-NOT` line at the top. Rejected: with `CHECK-LABEL` blocks, a top-level `CHECK-NOT`
   only covers the text before the first label. Patterns are chosen so they do not match the file path in
   `source_filename` (`"= mul "` instead of `mul`, because the file name contains "multi").
+
+## Step 3: udiv and urem
+- **Decision:** extend the single collect/rewrite structure with an opcode field in the candidate (`MulCandidate` renamed `Candidate`). **Alternative:** a second pass or a second scan for udiv/urem. Rejected: duplicates the collect/mutate logic. **Trade-off:** `matchCandidate` and `rewrite` now branch on opcode.
+- **Decision:** `udiv`/`urem` match only a constant RIGHT operand. **Alternative:** reuse the mul rule that accepts either side. Rejected: division is not commutative.
+- **Decision:** `urem x, 2^k` builds the mask with `APInt::getLowBitsSet(width, k)`. **Alternative:** `ConstantInt::get(Ty, 2^k - 1)` with a 64-bit integer. Rejected: wrong for i128.
+- **Decision:** `udiv`/`urem` by 1 (k = 0) are left alone, same as E4. **Trade-off:** `urem x, 1` (always 0) is not folded; instcombine does that.
+- **Decision:** `sdiv`/`srem` are rejected by the opcode check. **Alternative:** emit the sign-corrected shift sequence. Rejected: more code, listed as S3.
