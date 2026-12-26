@@ -11,7 +11,9 @@ struct NopPass : llvm::PassInfoMixin<NopPass> {
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
 };
 
-// custom-strength-red: rewrites "mul x, 2^k" (k >= 1, scalar integer) to "shl x, k".
+// custom-strength-red (k >= 1, scalar integer, constant 2^k):
+//   mul x, 2^k -> shl x, k;  udiv x, 2^k -> lshr x, k;  urem x, 2^k -> and x, 2^k - 1.
+// sdiv and srem are never rewritten.
 struct StrengthReductionPass : llvm::PassInfoMixin<StrengthReductionPass> {
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
 };
