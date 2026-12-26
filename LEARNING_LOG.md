@@ -196,3 +196,6 @@
 - Before pushing I cloned the repository into a new directory (so only committed files exist) and ran the same commands: configure, build, `lit -v test --param filecheck=...`, `scripts/difftest.sh`. Result: 36 lit tests passed, 6 difftest programs passed.
 - That replay is not the GitHub run. My WSL machine has `FileCheck-18` on `PATH`; whether the runner has it is unknown until the first run. The workflow prints which `FileCheck` it used.
 - Not done: the sanitizer job, because I have not seen it pass on GitHub.
+- First GitHub Actions run (51963986990, commit `961d15d`) is green, so every step, including "Locate tools",
+  passed on the runner. Still open: the "Locate tools" log line `FileCheck: <path>` says whether `FileCheck-18`
+  was on `PATH` or the `/usr/lib/llvm-18/bin` fallback was used. I have not read that line yet.
