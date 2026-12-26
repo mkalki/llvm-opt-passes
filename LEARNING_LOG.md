@@ -125,3 +125,23 @@
   LLVM proves and we do not try to.
 - Found while checking: `scripts/difftest.sh` prints "IR changed" for every program, because `cmp` sees the
   `; ModuleID` line, which always differs. Not fixed in this step.
+
+## Step 8: combined pipeline
+- `custom-opt` is three `addPass` calls. There is no new pass class. `opt` itself combines the three results
+  of "what did you preserve".
+- I first wrote that order matters because `urem %a, 8` (unused) becomes `and`, gets hoisted, then deleted by DCE,
+  and "would survive" in the reverse order. I checked: wrong. Three orders (sr,licm,dce / dce,licm,sr /
+  dce,sr,licm) give identical IR on `opt-e41-pipeline.ll`, because none of our passes creates dead code and DCE
+  deletes the unused `urem` whenever it runs. What the order changes is wasted work: with DCE last, LICM moves a
+  dead instruction before DCE deletes it. The reversed registration fails 3 tests only because they pin the order.
+  Lesson: test a claim ("order matters") by running it before writing it down.
+- To check what a pass preserved, cache the analyses first (`require<domtree>,require<loops>,require<scalar-evolution>`),
+  run the pass, and look for `Invalidating analysis` in `-debug-pass-manager`. A pass that changed IR must
+  invalidate ScalarEvolution and must not invalidate DominatorTree or LoopInfo. A pass that changed nothing
+  invalidates nothing. Making `custom-dce` return `all()` after erasing made the test fail, so the test can fail.
+- `-verify-each` runs the verifier after each pass. All runs of `custom-opt` pass it. I did not make a pass
+  produce invalid IR in this step, so I have not seen `-verify-each` fail.
+- `diff` of two outputs needs `-I '^; ModuleID'` when the second run reads the first output: the header holds the
+  input file name.
+- Tooling: the terminal often returned no output; writing to a file in `build/` and reading it worked.
+

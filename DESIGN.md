@@ -137,3 +137,34 @@
 - **Decision:** zero-trip safety comes only from `isSafeToSpeculativelyExecute`. **Alternative:** also accept an
   instruction that is guaranteed to execute once the loop is entered (what LLVM does). Rejected: more analysis.
   **Trade-off:** `sdiv %a, %d` in the loop header stays; LLVM hoists it (`licm-e22-zero-trip.ll`, `@div_in_header`).
+## Step 8: combined pipeline custom-opt
+- **Decision:** `custom-opt` is one more name in the existing parsing callback; it calls `FPM.addPass` three times
+  (strength-red, licm, dce, in that order). **Alternative:** a new `CustomOptPass` class that runs the three and
+  merges their `PreservedAnalyses`. Rejected: the `FunctionPassManager` already does that, and `-debug-pass-manager`
+  and `-verify-each` then see the three passes separately. **Trade-off:** `custom-opt` is only a name, not a type.
+- **Decision:** order strength-red, licm, dce (the order the task and PRD specify). **Alternative:** dce first.
+  **Trade-off, measured:** on `opt-e41-pipeline.ll` the orders sr,licm,dce / dce,licm,sr / dce,sr,licm give
+  byte-identical output (checked with md5sum, ModuleID line removed). So the order is NOT needed for correctness
+  or for the final IR on these inputs: none of our passes creates dead code. The only visible effect is wasted
+  work: with DCE last, LICM hoists the unused `%unused` and DCE deletes it afterwards (`licm: hoist: %unused`);
+  DCE first would avoid that move. The 3 tests that fail under a reversed registration fail because they pin the
+  order (`-debug-pass-manager` order check, per-pass labels), not because the output differs. An earlier version
+  of this entry claimed the reverse order would leave `%unused` alive; that was wrong and is corrected here.
+- **Decision:** no pass was changed. Each already returned `all()` when nothing changed and
+  `preserveSet<CFGAnalyses>()` otherwise. **Alternative:** `none()` for the pipeline. Rejected: no pass touches the
+  CFG, so DominatorTree and LoopInfo stay valid; `none()` would recompute them for nothing.
+- **Decision:** E38 is tested per pass and for `custom-opt` with `-debug-pass-manager`, on a function where the pass
+  changes something (ScalarEvolution must be invalidated, DominatorTree/LoopInfo must not) and on two where it
+  changes nothing (nothing may be invalidated). **Alternative:** read the C++ and trust it. Rejected: making
+  `custom-dce` return `all()` after erasing something is only caught by running it (the mutation failed
+  `opt-e38-preserved-each.ll`). **Trade-off:** the test depends on the text of `-debug-pass-manager` output.
+- **Decision:** idempotence (E41) is checked three ways: `custom-opt,custom-opt` equals `custom-opt`; the saved
+  output run through a fresh `opt` is unchanged (`diff -I '^; ModuleID'`, the header line holds the file name);
+  both with `-verify-each`. **Alternative:** only the first. Rejected: a second pipeline in one `opt` process
+  could reuse stale cached analyses and hide a bug that a fresh process shows.
+- **Decision:** `scripts/difftest.sh` default pipeline is `loop-simplify,custom-opt` with `-verify-each`.
+  **Alternative:** drop the shared `loop-simplify` from the preparation step. Rejected: the baseline must start
+  from the same IR; so the extra `loop-simplify` is a no-op there, kept because the task asks for it and it
+  makes the pipeline self-contained. **Trade-off:** it cannot show a missing-preheader bug on these programs.
+- **Known leftover:** the Step 6 section above appears twice in this file (copy error from an earlier step).
+  Left as is, not part of this step.

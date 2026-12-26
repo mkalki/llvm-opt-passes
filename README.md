@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` is not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` (strength-red, licm, dce, in that order) is registered; its output verifies with `-verify-each`, running it twice equals running it once, and each pass's `PreservedAnalyses` is checked (36 lit tests pass in total). `scripts/difftest.sh` now runs `loop-simplify,custom-opt` (6 pass).
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -94,7 +94,9 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ⚠️ More conservative than LLVM: `sdiv %a, %d` in the loop header stays, LLVM hoists it (`licm-e22-zero-trip.ll`, `@div_in_header`)
 
 ### 5. **Combined Pipeline** (`custom-opt`)
-- 🚧 Strength reduction, then LICM, then DCE; correct `PreservedAnalyses`
+- ✅ Strength reduction, then LICM, then DCE, registered as `custom-opt` (verified by `lit -v test`, `opt-e41-pipeline.ll` checks the order with `-debug-pass-manager`)
+- ✅ `-verify-each` passes on every `custom-opt` run in the tests, `custom-opt` twice equals once (verified by `lit -v test`, `opt-e41-pipeline`)
+- ✅ Each pass and `custom-opt` return `all()` when nothing changed and preserve CFG analyses otherwise (verified by `lit -v test`, `opt-e38-preserved-each`, `opt-e31-nothing-to-do`)
 
 ### 6. **Correctness Checks**
 - ✅ lit/FileCheck tests for strength reduction of `mul`, `udiv` and `urem`, including negative tests (verified by `lit -v test`)
@@ -155,7 +157,7 @@ body:  %ok    = add i32 %a, 1       body:   %q     = sdiv i32 %a, %d   (stays: %
 |---|---|
 | DCE worklist: pop, check dead, queue operands, erase | ✅ `lib/SimpleDCE.cpp` |
 | LICM decision tree: invariant? speculatable? reads memory? | ✅ `lib/SimpleLICM.cpp` |
-| Pass order in `custom-opt` | 🚧 planned |
+| Pass order in `custom-opt` | ✅ `lib/Plugin.cpp` |
 
 ## 🚀 Getting Started
 ### Prerequisites
@@ -172,7 +174,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (33 tests pass).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (36 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -224,11 +226,14 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `licm-e28-nested.ll` | inner preheader first, then outer; inner-only invariant stays in the inner preheader; three-deep nest; sibling loops | positive, negative |
 | `licm-e29-multi-exit.ll` | loop with a `break`: `mul` moves, `udiv` by `%d` after the break stays | positive, negative |
 | `licm-e38-preserved.ll` | changing run: only ScalarEvolution invalidated, DominatorTree/LoopInfo kept; nothing moved (with or without a loop): nothing invalidated | positive |
+| `opt-e38-preserved-each.ll` | same check for `custom-strength-red`, `custom-licm`, `custom-dce` and `custom-opt`, on a function each pass changes and two it does not | positive, negative |
+| `opt-e31-nothing-to-do.ll` | `custom-opt` on a no-loop function and a loop with nothing to do: IR identical, nothing invalidated, twice equals once | negative |
+| `opt-e41-pipeline.ll` | `custom-opt` with `-verify-each`: pass order, an unused `urem` that ends up deleted, nested-loop hoist to the outer preheader, dead chain removed, load kept; twice equals once, also across a fresh `opt` process | positive, idempotence |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
 
 ### Differential tests
-✅ `scripts/difftest.sh` (verified: 6 passed, 0 failed). For each `test/difftest/*.c`: `clang -O0 -disable-O0-optnone` → `mem2reg,loop-simplify` → either straight to the backend (baseline) or through `custom-strength-red,custom-dce,verify` first (custom). Both binaries run; stdout and exit code must match. Override with `PIPELINE=...`, `PLUGIN=...`, `OPT=...`, `CLANG=...`, `WORK=...`.
+✅ `scripts/difftest.sh` (verified: 6 passed, 0 failed). For each `test/difftest/*.c`: `clang -O0 -disable-O0-optnone` → `mem2reg,loop-simplify` → either straight to the backend (baseline) or through `-verify-each -passes=loop-simplify,custom-opt,verify` first (custom; default `PIPELINE=loop-simplify,custom-opt`). Both binaries run; stdout and exit code must match. Override with `PIPELINE=...`, `PLUGIN=...`, `OPT=...`, `CLANG=...`, `WORK=...`.
 
 | Program | Exercises |
 |---|---|
@@ -244,7 +249,7 @@ Programs use unsigned arithmetic for anything that can wrap and are built with `
 
 ### Cross-check against LLVM's `licm` (E40)
 ✅ `scripts/licm-vs-llvm.sh` (verified: 47 hoists by `custom-licm`, 0 not done by LLVM's `licm`). Each `test/licm-*.ll` and each `test/difftest/*.c` (after `mem2reg`) is loop-simplified once; `-passes=licm` runs on it, then `custom-licm` runs on LLVM's output. Anything still hoisted there is a hoist LLVM did not do. With the speculation check deliberately removed, the script reports 12 such hoists and exits 1. Instructions that LLVM's `licm` deletes as dead or sinks are not compared.
-🚧 Planned: idempotence (run twice equals once) for `custom-strength-red`, `custom-dce` and `custom-opt`.
+✅ `custom-opt` run twice equals once (verified by `lit -v test`, `opt-e41-pipeline.ll`). 🚧 Planned: the same check as its own test for `custom-strength-red` alone (`custom-dce` and `custom-licm` are checked in `dce-e20` and `licm-e2*`).
 
 ## 📈 Benchmarks and Results
 _No measurements yet._ Results appear here only from `bench/results.md`, with machine, LLVM version and commands.
@@ -305,3 +310,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 5 | `scripts/difftest.sh` and 6 C programs in `test/difftest/`; baseline vs `custom-strength-red,custom-dce` | `scripts/difftest.sh` (6 passed) |
 | 6 | `custom-licm` analysis only (LoopInfo, DominatorTree, preheader check, fixed-point set, prints to stderr); 6 test files (E21, E23, E24, E25, E28) | `lit -v test` (29 passed) |
 | 7 | `custom-licm` hoists into the preheader (`moveBefore`), preserves CFG analyses when it changes; 4 new test files (E22, E26, E27, E29), `licm-analysis-only.ll` → `licm-e38-preserved.ll`; `scripts/licm-vs-llvm.sh` (E40) | `lit -v test` (33 passed), `scripts/licm-vs-llvm.sh` (0 extra hoists) |
+| 8 | `custom-opt` = strength-red, licm, dce; 3 test files (E31, E38 for every pass, E39, E41); `scripts/difftest.sh` default is now `loop-simplify,custom-opt` with `-verify-each` | `lit -v test` (36 passed), `scripts/difftest.sh` (6 passed) |
