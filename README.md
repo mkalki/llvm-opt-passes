@@ -4,7 +4,15 @@ An out-of-tree LLVM 18 plugin (C++17, new pass manager) with three integer optim
 
 **Description.** The project exists to show how an optimizer reads, rewrites and legally transforms SSA IR. Every transformation has a positive test and, where an unsafe case exists, a negative test. The passes are not meant to beat `clang -O2`, and the measurements below show that they do not.
 
-**Status (checked against the code in this repo):**
+**Quick start** (Ubuntu 24.04 with the packages in [Prerequisites](#prerequisites--environment)):
+
+```bash
+cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir) && ninja -C build
+lit -v test
+opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_ssa.ll -S -o out.ll   # in_ssa.ll: see Usage
+```
+
+**Status (checked 2026-12-26 against the code in this repo):**
 
 | Feature | State | Proof |
 |---|---|---|
@@ -18,8 +26,8 @@ An out-of-tree LLVM 18 plugin (C++17, new pass manager) with three integer optim
 | `llvm-stress` robustness (50 fixed seeds) | ✅ | `scripts/stress.sh`: 50 passed, 0 failed |
 | Lit suite under ASan + UBSan | ✅ | `scripts/asan.sh`: 39 passed |
 | Benchmarks (3 kernels) | ✅ | `bench/run.sh`, `bench/results.md`: all checksums match |
-| CI (build, lit, difftest) | ✅ | GitHub Actions run 51963986990, commit `961d15d`: Success |
-| Alive2 proof of the rewrites | ⚠️ not attempted | Alive2's README (read 2026-12-26 at `raw.githubusercontent.com/AliveToolkit/alive2/master/README.md`) says "Alive2's `opt` and `clang` translation validation requires a build of LLVM with RTTI and exceptions turned on". apt LLVM 18.1.3 has `set(LLVM_ENABLE_EH OFF)` in `LLVMConfig.cmake`. Building Alive2 was not tried |
+| CI (build, lit, difftest) | ✅ | GitHub Actions [run 51980277636](https://github.com/mkalki/llvm-opt-passes/actions/runs/51980277636) on commit `3db3854`: success, 39 lit tests passed, 6 difftest programs passed |
+| Alive2 proof of the rewrites | ⚠️ not attempted | needs Alive2 built against an LLVM with RTTI and exceptions; apt LLVM 18.1.3 has `set(LLVM_ENABLE_EH OFF)` |
 | Sanitizer job in CI | 🚧 planned | sanitizers are a local check |
 
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
@@ -135,10 +143,11 @@ Results of the last run of these commands (2026-12-26, Ubuntu 24.04 / WSL2, `bui
 | `scripts/licm-vs-llvm.sh` | `total: ours 47 hoists, 0 not done by LLVM's licm` |
 | `scripts/stress.sh` | `stress: 50 passed, 0 failed (pipeline: custom-opt, size: 200)` |
 | `scripts/asan.sh` | `Passed: 39 (100.00%)` |
+| CI, [run 51980277636](https://github.com/mkalki/llvm-opt-passes/actions/runs/51980277636) on `3db3854` (log lines) | `FileCheck: /usr/bin/FileCheck-18`, `Total Discovered Tests: 39`, `Passed: 39 (100.00%)`, `difftest: 6 passed, 0 failed (pipeline: loop-simplify,custom-opt)` |
 
 * **Unit Tests:** one lit file per edge case. Every strength-reduction and LICM test also runs `verify` on its output. Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output. Every `licm-e2*` test also checks that a second run changes nothing.
 * **Differential tests:** `test/difftest/*.c` (`arith_pow2`, `arrays`, `dead_code`, `loops`, `nested`, `widths`) go through `clang -O0`, `mem2reg`, `loop-simplify`, then either straight to the backend or through `loop-simplify,custom-opt` first. Programs use unsigned arithmetic for anything that can wrap and are built with `-Wall -Wextra -Werror`. Override with `PIPELINE=...`, `PLUGIN=...`, `OPT=...`, `CLANG=...`, `WORK=...`.
-* **Sanitizers & Tools:** only the plugin is instrumented. The ASan and UBSan runtimes are preloaded into the uninstrumented `opt-18` by a wrapper script. A planted use-after-erase and a planted signed overflow were both reported (DESIGN.md, Step 8b). `scripts/asan.sh` builds with `-fno-sanitize=vptr`; the reason for that flag is not established (the suite also passed 39 of 39 without it, DESIGN.md Step 11). TSan and Valgrind were not run on the passes; Valgrind is used only for cachegrind in the benchmarks. Alive2 was not attempted.
+* **Sanitizers & Tools:** only the plugin is instrumented. The ASan and UBSan runtimes are preloaded into the uninstrumented `opt-18` by a wrapper script. A planted use-after-erase and a planted signed overflow were both reported (DESIGN.md, Step 8b). `scripts/asan.sh` builds with `-fno-sanitize=vptr`; the reason for that flag is not established (the suite also passed 39 of 39 without it, DESIGN.md Step 11). TSan and Valgrind were not run on the passes; Valgrind is used only for cachegrind in the benchmarks. Alive2 was not attempted: its README (read 2026-12-26 at `raw.githubusercontent.com/AliveToolkit/alive2/master/README.md`) says "Alive2's `opt` and `clang` translation validation requires a build of LLVM with RTTI and exceptions turned on", and apt LLVM 18.1.3 has `set(LLVM_ENABLE_EH OFF)` in `LLVMConfig.cmake`. Building Alive2 was not tried.
 * **What these tests do not prove:** that the rewrites are correct for all inputs (no formal proof); that the `custom-opt` output is optimal; that the passes are safe on code with debug info, EH beyond `landingpad` handling in the tests, or on non-x86 targets.
 
 ### Edge-case coverage (EDGE_CASES.md)
@@ -222,7 +231,7 @@ Change in dynamic instructions (cachegrind `I refs`) against the baseline, compu
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | atax | 45206867 | 45206867 | 0 | 17082818 | **-62.2%** |
 | gemm | 57502475 | 57542475 | +40,000 (+0.07%) | 24124655 | **-58.0%** |
-| stencil2d | 79377473 | 79377487 | +14 (+0.00002%) | 23266996 | **-70.7%** |
+| stencil2d | 79377473 | 79377487 | +14 (+0.00002%, start-up noise, see below) | 23266996 | **-70.7%** |
 
 Wall times are 10 to 20 ms runs on WSL2 including process start-up and `init`. They do not follow the instruction counts (gemm `custom` is slower than baseline while executing almost the same instructions), so only the cachegrind counts are used below.
 
@@ -230,7 +239,7 @@ Wall times are 10 to 20 ms runs on WSL2 including process start-up and `init`. T
 
 * **What the passes did (checked by running `custom-opt` on each kernel's baseline IR):** LICM hoisted address computations (`kernel_gemm`: 14 hoists, `kernel_atax`: 8, `kernel_stencil`: 28), and strength reduction turned `mul`/`udiv`/`urem` into `shl`/`lshr`/`and` (counts of `mul`, `udiv`, `urem` in the IR, before → after: gemm 9 → 5, atax 5 → 3, stencil2d 7 → 3). So the IR did change. The static instruction count did not, because a hoist moves an instruction and a rewrite swaps one instruction for another.
 * **Why strength reduction cannot show up:** the x86 backend already turns multiplication, unsigned division and unsigned remainder by a power of two into shifts and masks. Check: `llc-18 -O2` on `mul i32 %x, 4`, then `udiv ... 8`, then `urem ... 16`, with none of our passes, prints only `movl`, `shrl`, `andl $15`, `retq`. No `mul` or `div` instruction remains. Our rewrite produces the code the backend would have produced anyway.
-* **Why LICM shows little:** the hoisted values are address computations (GEPs and `zext`) that `llc -O2` also keeps out of the loop on its own. Checked for gemm only: `llc-18 -O2 -S` of `kernel_gemm` has 44 assembly lines in both the baseline and the custom build, with the same instructions in the same blocks. Only register names differ, and the `A`/`B` base addresses are loaded in the other order. atax and stencil2d were not checked this way. DESIGN.md Step 9 lists this as a trade-off of using the same `llc -O2` for all three pipelines.
+* **Why LICM shows little:** the hoisted values are address computations (GEPs and `zext`). For gemm the assembly is the same apart from register choice and load order, so `llc` produces equivalent loops from either IR: `llc-18 -O2 -S` of `kernel_gemm` has 44 assembly lines in both the baseline and the custom build, with the same instructions in the same blocks; only register names differ, and the `A`/`B` base addresses are loaded in the other order. gemm only; atax and stencil2d were not checked this way. DESIGN.md Step 9 lists this as a trade-off of using the same `llc -O2` for all three pipelines.
 * **gemm +40,000, bisected (2026-12-26, gemm only, the same `mem2reg,loop-simplify` input and the same `llc-18 -O2 --relocation-model=pic` for every variant):**
 
   | Variant | cachegrind I refs | Delta vs baseline | `kernel_gemm` Ir |
@@ -271,7 +280,15 @@ From `dir /b` of the working copy on 2026-12-26 (`build/` is the generated build
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push and pull request on `ubuntu-24.04`: apt install, `lit` in a venv, configure, build, `lit -v test`, `scripts/difftest.sh`. GitHub Actions run 51963986990 on commit `961d15d` finished with Success in 58 s (read from the run page). There are no benchmarks and no sanitizer job in CI. Open: which `FileCheck` the "Locate tools" step chose (its `FileCheck: <path>` log line) has not been recorded. The CI configure line (`cmake -G Ninja -S . -B build -DLLVM_DIR="$(llvm-config-18 --cmakedir)"`) was re-run locally after the `LLVM_DIR` check was added and still configures and builds. A CI run with that change has not happened yet.
+`.github/workflows/ci.yml` runs on every push and pull request on `ubuntu-24.04`: apt install, `lit` in a venv, configure, build, `lit -v test`, `scripts/difftest.sh`.
+
+Latest checked run: [run 51980277636](https://github.com/mkalki/llvm-opt-passes/actions/runs/51980277636) on commit `3db3854`, conclusion success. Its log (`gh run view 51980277636 --log`) shows:
+* `FileCheck: /usr/bin/FileCheck-18` from the "Locate tools" step, so `FileCheck-18` is on `PATH` on the runner and the `/usr/lib/llvm-18/bin` fallback was not used.
+* `-- Found LLVM 18.1.3 in /usr/lib/llvm-18/lib/cmake/llvm` from the configure step, so the configure line with the new `LLVM_DIR` check succeeded.
+* `Total Discovered Tests: 39` and `Passed: 39 (100.00%)` from `lit -v test`.
+* `difftest: 6 passed, 0 failed (pipeline: loop-simplify,custom-opt)` from `scripts/difftest.sh`.
+
+An earlier run, 51963986990 on commit `961d15d`, was the first green run. CI does not run `scripts/cmake-checks.sh`, `scripts/stress.sh` or `scripts/asan.sh`, and it runs no benchmarks; those are local checks.
 
 ### Build log
 
@@ -284,11 +301,11 @@ From `dir /b` of the working copy on 2026-12-26 (`build/` is the generated build
 | 5 | `scripts/difftest.sh`, 6 C programs | `scripts/difftest.sh` |
 | 6 | `custom-licm` analysis only | `lit -v test` |
 | 7 | `custom-licm` hoists; `scripts/licm-vs-llvm.sh` | `lit -v test`, `scripts/licm-vs-llvm.sh` |
-| 8 | `custom-opt`; difftest runs `loop-simplify,custom-opt` | `lit -v test` (36), `scripts/difftest.sh` |
+| 8 | `custom-opt`; difftest runs `loop-simplify,custom-opt` | `lit -v test` (36 at that step), `scripts/difftest.sh` |
 | 8b | `scripts/stress.sh`, `scripts/asan.sh` | both scripts |
 | 9 | benchmark kernels, `bench/run.sh`, `bench/results.md` | `bench/run.sh` |
-| 10 | `.github/workflows/ci.yml` | GitHub Actions run 51963986990 |
-| 11 | README consistency pass, `LICENSE`. Follow-up: CMake fails on a wrong `LLVM_DIR`; `scripts/cmake-checks.sh` (E1, E2 decision); lit tests for E30, E32, E35; gemm +40,000 bisected to `custom-licm` (alignment NOP); RTTI and `vptr` text corrected | `lit -v test` (39), `scripts/cmake-checks.sh` (4), `scripts/difftest.sh` (6), `scripts/stress.sh` (50), `scripts/asan.sh` (39) |
+| 10 | `.github/workflows/ci.yml` | earlier run: GitHub Actions run 51963986990 |
+| 11 | README consistency pass, `LICENSE`. Follow-up: CMake fails on a wrong `LLVM_DIR`; `scripts/cmake-checks.sh` (E1, E2 decision); lit tests for E30, E32, E35; gemm +40,000 bisected to `custom-licm` (alignment NOP); RTTI and `vptr` text corrected | `lit -v test` (39), `scripts/cmake-checks.sh` (4), `scripts/difftest.sh` (6), `scripts/stress.sh` (50), `scripts/asan.sh` (39); CI green on 3db3854, run 51980277636 |
 
 ## References & Further Reading
 
