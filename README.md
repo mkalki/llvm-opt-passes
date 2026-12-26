@@ -3,8 +3,8 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** Prompt 1 of 12 — the plugin builds and loads into `opt-18`; `custom-nop` works and its lit test passes. No optimization pass exists yet.
-**Legend:** ✅ done and verified · 🚧 planned (prompt number shown) · ⚠️ known limitation
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` by a power of two → `shl`) work, verified by `lit -v test` (11 tests pass). DCE and LICM are not built yet.
+**Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
 - [Overview](#-overview)
@@ -25,15 +25,15 @@ motion, tested with lit/FileCheck and differential testing and measured on bench
 
 ## 🎯 Overview
 ### Core Goals
-- 🚧 Prompt 1: build a plugin that loads into `opt-18` without rebuilding LLVM
-- 🚧 Prompts 2, 3: strength reduction (`mul`, `udiv`, `urem` by powers of two)
-- 🚧 Prompt 4: dead code elimination with a worklist
-- 🚧 Prompts 6, 7: loop-invariant code motion with explicit safety rules
-- 🚧 Prompts 5, 8: prove correctness with FileCheck, idempotence, verification and differential tests
-- 🚧 Prompt 9: measure the effect honestly on PolyBench kernels and integer kernels
+- ✅ Build a plugin that loads into `opt-18` without rebuilding LLVM (verified by `lit -v test`, `custom-nop.ll`)
+- 🚧 Strength reduction (`mul`, `udiv`, `urem` by powers of two): `mul` done, `udiv`/`urem` planned
+- 🚧 Dead code elimination with a worklist
+- 🚧 Loop-invariant code motion with explicit safety rules
+- 🚧 Prove correctness with FileCheck, idempotence, verification and differential tests
+- 🚧 Measure the effect honestly on PolyBench kernels and integer kernels
 
 ## 🏗️ Architecture
-🚧 Planned design, confirmed as each prompt passes. Details in [ARCHITECTURE.md](ARCHITECTURE.md).
+🚧 Planned design, confirmed as each pass is built. Details in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ```
 C source
@@ -70,39 +70,59 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 
 ## ✨ Key Features
 ### 1. **Plugin**
-- 🚧 Prompt 1: `custom-nop` proves the plugin loads in `opt-18`
+- ✅ `custom-nop` proves the plugin loads in `opt-18` (verified by `lit -v test`, `custom-nop.ll`)
 
 ### 2. **Strength Reduction** (`custom-strength-red`)
-- 🚧 Prompt 2: `mul x, 2^k` → `shl x, k`
-- 🚧 Prompt 3: `udiv x, 2^k` → `lshr`, `urem x, 2^k` → `and`; `sdiv` and `srem` deliberately untouched
+- ✅ `mul x, 2^k` → `shl x, k` for k ≥ 1, scalar integers i8 to i128, constant on either side (verified by `lit -v test`, `sr-e6`, `sr-e7`, `sr-e8`, `sr-e13`, `sr-e14`)
+- ✅ Not rewritten: `mul` by 0, 1, 3, -8 or a variable, vector `mul`, `fmul` (verified by `lit -v test`, `sr-e4`, `sr-e5`, `sr-e10-vector`, `sr-e10-float`)
+- ✅ `nsw`/`nuw` flags are dropped on the new `shl` (verified by `lit -v test`, `sr-e9`)
+- 🚧 `udiv x, 2^k` → `lshr`, `urem x, 2^k` → `and`; `sdiv` and `srem` deliberately untouched
 
 ### 3. **Dead Code Elimination** (`custom-dce`)
-- 🚧 Prompt 4: worklist removal of instructions that are unused and side-effect free
+- 🚧 Worklist removal of instructions that are unused and side-effect free
 
 ### 4. **Loop-Invariant Code Motion** (`custom-licm`)
-- 🚧 Prompt 6: invariance analysis (prints what it would hoist)
-- 🚧 Prompt 7: hoisting into the preheader, only for safe, non-memory-reading instructions
+- 🚧 Invariance analysis (prints what it would hoist)
+- 🚧 Hoisting into the preheader, only for safe, non-memory-reading instructions
 
 ### 5. **Combined Pipeline** (`custom-opt`)
-- 🚧 Prompt 8: strength reduction, then LICM, then DCE; correct `PreservedAnalyses`
+- 🚧 Strength reduction, then LICM, then DCE; correct `PreservedAnalyses`
 
 ### 6. **Correctness Checks**
-- 🚧 Prompts 2-8: lit/FileCheck tests, including negative tests
-- 🚧 Prompt 5: differential tests (baseline vs optimized output)
-- 🚧 Prompt 8: idempotence and IR verification tests
+- ✅ lit/FileCheck tests for strength reduction of `mul`, including negative tests (verified by `lit -v test`)
+- 🚧 Differential tests (baseline vs optimized output)
+- 🚧 Idempotence and IR verification tests for every pass
 
 ### 7. **Benchmarks**
-- 🚧 Prompt 9: static instruction count, cachegrind instruction count, median time
+- 🚧 Static instruction count, cachegrind instruction count, median time
 
 ## 🔧 System Design
-🚧 Flow diagrams with real IR are added as each pass is built and verified.
+### Strength reduction: collect first, then rewrite
+```
+for each instruction I in F:                 (phase 1: no IR changes)
+  I is "mul"?  type is scalar integer?  ── no ──► skip
+  operand 1 is ConstantInt 2^k, k >= 1?  ── yes ─► remember (I, x = operand 0, k)
+  operand 0 is ConstantInt 2^k, k >= 1?  ── yes ─► remember (I, x = operand 1, k)
+for each remembered (I, x, k):               (phase 2)
+  shl = IRBuilder(before I).CreateShl(x, k)  (x re-read from I now)
+  I.replaceAllUsesWith(shl);  I.eraseFromParent()
+nothing remembered? ► PreservedAnalyses::all()  else ► preserve CFG analyses only
+```
+Real run (`opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes=custom-strength-red -S chain.ll`):
+```
+before                              after
+%a = mul i32 %x, 2                  %a = shl i32 %x, 1
+%b = mul i32 %a, 4                  %b = shl i32 %a, 2
+ret i32 %b                          ret i32 %b
+```
 
-| Flow | Added in |
+🚧 Still to come:
+
+| Flow | Status |
 |---|---|
-| Strength reduction: collect candidates, then rewrite | Prompt 2 |
-| DCE worklist: pop, check dead, queue operands, erase | Prompt 4 |
-| LICM decision tree: invariant? speculatable? reads memory? | Prompts 6, 7 |
-| Pass order in `custom-opt` | Prompt 8 |
+| DCE worklist: pop, check dead, queue operands, erase | 🚧 planned |
+| LICM decision tree: invariant? speculatable? reads memory? | 🚧 planned |
+| Pass order in `custom-opt` | 🚧 planned |
 
 ## 🚀 Getting Started
 ### Prerequisites
@@ -119,7 +139,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (1 test passes).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (11 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -133,11 +153,26 @@ clang-18 -O0 -Xclang -disable-O0-optnone -S -emit-llvm in.c -o in.ll
 opt-18 -passes=mem2reg,loop-simplify in.ll -S -o in_ssa.ll
 opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_ssa.ll -S -o out.ll
 ```
-🚧 Examples with real before and after IR are added from Prompt 2 onward.
+🚧 Examples with real before and after IR are added as the passes are built.
 
 ## 🧪 Testing
-🚧 Planned: lit/FileCheck per behaviour with `CHECK-NOT` negative tests, idempotence (run twice equals once), `opt -passes=verify` on every output, differential tests on C programs,
-cross-checks against LLVM's own `dce` and `licm`.
+✅ `lit -v test` runs one file per edge case. Every strength-reduction test also runs `verify` on the output.
+
+| Test file | Checks | Kind |
+|---|---|---|
+| `custom-nop.ll` | plugin loads, names printed, IR unchanged, unknown pass name is an error | positive, negative |
+| `sr-e4-mul-one.ll` | `mul x, 1` untouched, no `shl x, 0` | negative |
+| `sr-e5-not-pow2.ll` | `mul` by 0, 3, -8, a variable: untouched | negative |
+| `sr-e6-const-left.ll` | `mul 16, x` → `shl x, 4` | positive |
+| `sr-e7-widths.ll` | i8, i16, i32, i64, i128 rewritten; i1 untouched | positive, negative |
+| `sr-e8-int-min.ll` | `mul i32 x, 0x80000000` → `shl x, 31` | positive |
+| `sr-e9-flags.ll` | `nsw`/`nuw` dropped | positive |
+| `sr-e10-vector.ll`, `sr-e10-float.ll` | vector `mul` and `fmul` untouched | negative |
+| `sr-e13-multi-chain.ll` | several muls, a chain, two blocks: all rewritten | positive |
+| `sr-e14-unused.ll` | unused `mul` rewritten, IR still valid | positive |
+
+Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
+🚧 Planned: idempotence (run twice equals once) for every pass, differential tests on C programs, cross-checks against LLVM's own `dce` and `licm`.
 
 ## 📈 Benchmarks and Results
 _No measurements yet._ Results appear here only from `bench/results.md`, with machine, LLVM version and commands.
@@ -145,11 +180,11 @@ _No measurements yet._ Results appear here only from `bench/results.md`, with ma
 Expectation to verify, not a result: LICM may reduce dynamic instruction counts on loop-heavy kernels; strength reduction may show no change after the backend; `clang -O2` will be far ahead.
 
 ## 🔄 CI
-🚧 Prompt 10: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
+🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `test/lit.cfg.py`, `test/custom-nop.ll`, `DESIGN.md`, `LEARNING_LOG.md`.
-🚧 Planned (later prompts): the rest of the layout below.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `test/lit.cfg.py`, `test/*.ll`, `DESIGN.md`, `LEARNING_LOG.md`.
+🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
 ├── CMakeLists.txt
@@ -165,11 +200,11 @@ llvm-opt-passes/
 `clang -O0` keeps locals in `alloca` slots. `mem2reg` promotes them to SSA values and phis, so def-use chains are visible without alias analysis.
 
 ### 2. **Why is `sdiv x, 2` not rewritten to `ashr x, 1`?**
-Signed division rounds toward zero (-7 / 2 = -3) but an arithmetic shift rounds toward negative infinity (-7 >> 1 = -4). 🚧 Demonstrated with a test in Prompt 3.
+Signed division rounds toward zero (-7 / 2 = -3) but an arithmetic shift rounds toward negative infinity (-7 >> 1 = -4). 🚧 A test for this is planned.
 
 ### 3. **Why does LICM never hoist loads or divisions?**
 A load can change if a store in the loop writes the same address, which needs alias analysis. A division can trap, and the preheader runs even if the loop body never would.
-🚧 Negative tests in Prompt 7.
+🚧 Negative tests are planned.
 
 ## ⚠️ Limitations
 - ⚠️ Function passes only; no alias analysis, so loads are never hoisted
@@ -188,7 +223,8 @@ A load can change if a store in the loop writes the same address, which needs al
 | S5 | More PolyBench kernels |
 
 ## 🗒️ Build Log
-| **Prompt** | **What was added** | **Verified by** |
+| **Step** | **What was added** | **Verified by** |
 |---|---|---|
 | 0 | Documents and plan only | n/a |
 | 1 | CMake plugin build, `custom-nop`, lit config, one lit test | `lit -v test` |
+| 2 | `custom-strength-red` for `mul` by 2^k → `shl`, 10 edge-case test files | `lit -v test` (11 passed) |

@@ -1,6 +1,6 @@
 # Design Decisions
 
-## Prompt 1: skeleton
+## Step 1: skeleton
 - **Decision:** one MODULE library `CustomOptPass`, registered through `registerPipelineParsingCallback`, with
   `custom-nop` as the first pass. Output goes to `build/lib/libCustomOptPass.so`.
   **Alternative:** `registerPipelineStartEPCallback` (runs inside default pipelines). Rejected: we need passes
@@ -15,5 +15,25 @@
   `FileCheck-18` and `build/lib/libCustomOptPass.so`, and fails if the plugin file is missing.
   **Trade-off:** tests cannot silently pass without the plugin.
 - **Decision:** removed `*.ll` from `.gitignore`; test inputs are `.ll` files.
-- **Decision:** replaced the old `CMakeLists.txt` (a `minic` project). `src/main.cpp` and `tests/run.sh` belong to
-  that project and were left untouched.
+- **Decision:** replaced the old `CMakeLists.txt` (a `minic` project) and removed the unrelated `src/` and `tests/`.
+
+## Step 2: strength reduction for mul
+- **Decision:** two phases, collect candidates into a `SmallVector`, then rewrite.
+  **Alternative:** rewrite inside the instruction loop. Rejected: `eraseFromParent` invalidates the iterator.
+  **Trade-off:** one extra vector per function; negligible.
+- **Decision:** a candidate stores the mul and the INDEX of the variable operand; the operand is re-read at
+  rewrite time. **Alternative:** store `Value *X` at collect time. Rejected: in `(x*2)*4` the stored X for the
+  second mul is the first mul, which phase 2 erases. A mutation test showed the result: the verifier reported
+  `%b = shl i32 %b, 2` ("Only PHI nodes may reference their own value") and `opt` aborted.
+- **Decision:** `mul x, 1` (k = 0) is left alone (E4). **Alternative:** fold to `x` or emit `shl x, 0`.
+  Rejected: folding is not strength reduction, and `shl x, 0` is pointless. instcombine handles `x*1`.
+- **Decision:** match with `dyn_cast<ConstantInt>` + `APInt::isPowerOf2` and require `isIntegerTy()`.
+  **Alternative:** `PatternMatch` `m_Power2`. Rejected: it also matches splat vectors (E10) and hides the logic.
+  **Trade-off:** more lines, but every check is visible and testable.
+- **Decision:** when something changed, return `PreservedAnalyses` with `preserveSet<CFGAnalyses>()`.
+  **Alternative:** `PreservedAnalyses::none()`. Rejected as unnecessarily pessimistic: no block or edge changes,
+  so dominator tree and loop info stay valid. Unchanged functions return `all()`.
+- **Decision:** negative tests use `FileCheck --implicit-check-not=<text>`.
+  **Alternative:** a `CHECK-NOT` line at the top. Rejected: with `CHECK-LABEL` blocks, a top-level `CHECK-NOT`
+  only covers the text before the first label. Patterns are chosen so they do not match the file path in
+  `source_filename` (`"= mul "` instead of `mul`, because the file name contains "multi").
