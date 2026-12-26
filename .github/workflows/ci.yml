@@ -1,0 +1,51 @@
+name: ci
+
+on: [push, pull_request]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 18 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 llvm-18-dev clang-18 llvm-18-tools cmake ninja-build valgrind
+
+      # Ubuntu's system Python refuses `pip install` (PEP 668), so lit goes into a venv.
+      - name: Install lit
+        run: |
+          python3 -m venv "$HOME/lit-venv"
+          "$HOME/lit-venv/bin/pip" install lit
+          echo "$HOME/lit-venv/bin" >> "$GITHUB_PATH"
+
+      # TASKS.md: check that FileCheck-18 is found. If it is not on PATH, use the copy in
+      # /usr/lib/llvm-18/bin. If neither exists, this step fails; nothing is skipped.
+      - name: Locate tools
+        run: |
+          for t in opt-18 clang-18 llc-18 llvm-config-18 lit; do
+            command -v "$t" || { echo "missing tool: $t"; exit 1; }
+          done
+          if command -v FileCheck-18 > /dev/null; then
+            FC=$(command -v FileCheck-18)
+          else
+            echo "FileCheck-18 is not on PATH; trying /usr/lib/llvm-18/bin/FileCheck"
+            FC=/usr/lib/llvm-18/bin/FileCheck
+          fi
+          [ -x "$FC" ] || { echo "FileCheck not found (looked for FileCheck-18 on PATH and $FC)"; exit 1; }
+          echo "FileCheck: $FC"
+          echo "FILECHECK=$FC" >> "$GITHUB_ENV"
+          opt-18 --version | head -n 3
+
+      - name: Configure
+        run: cmake -G Ninja -S . -B build -DLLVM_DIR="$(llvm-config-18 --cmakedir)"
+
+      - name: Build plugin
+        run: ninja -C build
+
+      - name: Lit tests
+        run: lit -v test --param filecheck="$FILECHECK"
+
+      - name: Differential tests
+        run: bash scripts/difftest.sh
