@@ -168,3 +168,29 @@
   makes the pipeline self-contained. **Trade-off:** it cannot show a missing-preheader bug on these programs.
 - **Known leftover:** the Step 6 section above appears twice in this file (copy error from an earlier step).
   Left as is, not part of this step.
+
+## Step 8b: robustness runs (llvm-stress, sanitizers, Alive2)
+- **Decision:** `scripts/stress.sh` runs a fixed list of 50 seeds (1 to 40, then 100 to 123456) at `--size=200`,
+  overridable with `SEEDS`/`SIZE`. **Alternative:** random seeds each run. Rejected: a failure could not be
+  reproduced. **Trade-off:** the same 50 programs every time; new bugs need new seeds.
+- **Decision:** per seed: the generated input must verify (else the seed is reported as FAIL, not skipped), then
+  `custom-opt -verify-each`, `-passes=verify` on the output in a fresh `opt`, a second `custom-opt` in a fresh
+  `opt`, and `diff -I '^; ModuleID'` of the two outputs. Every seed runs; the script exits 1 at the end with the
+  failed seed list. **Alternative:** stop at the first failure. Rejected: one run shows all broken seeds.
+- **Decision:** the "IR changed" note compares the output against the input as re-printed by `opt`
+  (`in.norm.ll`). **Alternative:** compare against the llvm-stress file. Rejected: llvm-stress prints IR
+  differently from `opt`, so every seed looked "changed". That mistake also made me report strength-red as
+  firing on 50 of 50 seeds; the corrected count is 0 of 50.
+- **Decision:** sanitizers instrument only the plugin, and the runtime is put into the uninstrumented `opt-18`
+  with `LD_PRELOAD` (ASan first, then UBSan standalone), via a wrapper script passed as `lit --param opt=`.
+  **Alternative:** rebuild LLVM/`opt` with ASan. Rejected: hours of build for checks in LLVM's code, not ours.
+  **Trade-off:** a bug inside LLVM triggered by our pass is only seen if our code touches the bad memory.
+- **Decision:** `-fno-sanitize-recover=undefined` plus `UBSAN_OPTIONS=halt_on_error=1`, so a UBSan report
+  fails the test. `ASAN_OPTIONS=detect_leaks=0`, because the uninstrumented `opt` does not free everything at
+  exit. `-fno-sanitize=vptr`, because that check needs RTTI and the plugin is built with `-fno-rtti`.
+- **Decision:** both sanitizers were shown to fire before the clean run was trusted: a use-after-erase planted in
+  a copy of `SimpleDCE.cpp` and a signed overflow planted in a copy of `NopPass.cpp` (in `/tmp`, not the repo).
+- **Decision:** Alive2 not used. Its `alive-tv` needs LLVM built with RTTI and exceptions; apt LLVM 18 has
+  neither, so it means building LLVM from source (8 cores, 3.8 GB RAM here) and installing `re2c` (no sudo).
+  **Trade-off:** the strength-reduction rewrites are not formally proven; they are covered by lit tests and the
+  difftest programs with top-bit values.

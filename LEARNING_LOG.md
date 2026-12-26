@@ -145,3 +145,28 @@
   input file name.
 - Tooling: the terminal often returned no output; writing to a file in `build/` and reading it worked.
 
+## Step 8b: robustness runs
+- `llvm-stress` writes a random but valid function. 50 fixed seeds through `custom-opt -verify-each`: no crash,
+  every output verifies, and a second run changes nothing (50 passed, 0 failed).
+- A green stress run says little unless I check what it exercised. Per pass, against the opt-re-printed input:
+  `custom-licm` and `custom-dce` changed all 50 inputs, `custom-strength-red` changed 0. llvm-stress never
+  writes `mul`/`udiv`/`urem` by a constant power of two (0 such lines in the 50 inputs). So this run tests
+  LICM and DCE on strange IR (vectors, odd widths, selects, loops with no PHIs) and tests strength reduction not at all.
+- My first count said strength-red changed 50 of 50. Wrong: I compared llvm-stress's text with `opt`'s text,
+  and they format IR differently. Compare `opt` output with `opt` output.
+- DCE deletes `udiv i64 %4, %4` when it is unused. Division by zero in IR is undefined behaviour, not a side
+  effect, so deleting it is allowed. LICM must still not hoist it, because hoisting can create the UB.
+- Sanitizers with a plugin: only the plugin is built with `-fsanitize=address,undefined`. `opt-18` is not, so
+  the ASan runtime must be loaded first with `LD_PRELOAD`. Without it the plugin does not load:
+  `undefined symbol: __asan_option_detect_stack_use_after_return`. lit does not pass `LD_PRELOAD` through, so
+  `scripts/asan.sh` writes a wrapper script and passes it as `--param opt=`.
+- Result: 36 of 36 lit tests pass under ASan+UBSan.
+- To show the sanitizers work, I planted a bug in a copy of the tree: read `I->operands()` after
+  `eraseFromParent()`. A normal build crashed with a segfault (exit -11) in 10 tests and gave no location. The ASan
+  build said `heap-use-after-free` at `SimpleDCE.cpp:76`, freed by `eraseFromParent` at line 75. A signed
+  overflow planted in `NopPass.cpp` gave `runtime error: signed integer overflow` and failed `custom-nop.ll`.
+  The use-after-free crashed even without ASan here because the freed memory was reused. It is not guaranteed to
+  crash every time, and that is when ASan matters.
+- Alive2 (`alive-tv`) could not be installed: it needs an LLVM built with RTTI and exceptions (apt's has
+  neither), so LLVM would have to be built from source, and `re2c` needs sudo. Not proven with Alive2.
+

@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` (strength-red, licm, dce, in that order) is registered; its output verifies with `-verify-each`, running it twice equals running it once, and each pass's `PreservedAnalyses` is checked (36 lit tests pass in total). `scripts/difftest.sh` now runs `loop-simplify,custom-opt` (6 pass).
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` (strength-red, licm, dce, in that order) is registered; its output verifies with `-verify-each`, running it twice equals running it once, and each pass's `PreservedAnalyses` is checked (36 lit tests pass in total). `scripts/difftest.sh` now runs `loop-simplify,custom-opt` (6 pass). `scripts/stress.sh` runs 50 fixed `llvm-stress` seeds through `custom-opt -verify-each` (50 pass), and `scripts/asan.sh` runs the lit suite under ASan+UBSan (36 pass). Alive2 was not installed.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -102,6 +102,9 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ✅ lit/FileCheck tests for strength reduction of `mul`, `udiv` and `urem`, including negative tests (verified by `lit -v test`)
 - ✅ Differential tests: 6 C programs, baseline vs `custom-strength-red,custom-dce`, same stdout and exit code (verified by `scripts/difftest.sh`: 6 passed, 0 failed). The harness was also seen failing on a deliberately corrupted optimizer, an unknown pass name and a missing plugin
 - 🚧 Idempotence and IR verification tests for every pass
+- ✅ 50 fixed `llvm-stress` seeds through `custom-opt -verify-each`: no crash, output verifies, second run changes nothing (verified by `scripts/stress.sh`: 50 passed, 0 failed). ⚠️ The generated IR contains no `mul`/`udiv`/`urem` by a constant power of two, so `custom-strength-red` changes none of the 50 inputs; only LICM and DCE are exercised
+- ✅ lit suite under ASan+UBSan, sanitizer runtime preloaded into `opt-18` (verified by `scripts/asan.sh`: 36 passed). A planted use-after-erase and a planted signed overflow were both reported
+- ⚠️ Strength-reduction rewrites not proven with Alive2: `alive-tv` needs an LLVM built with RTTI and exceptions, which apt LLVM 18 is not
 
 ### 7. **Benchmarks**
 - 🚧 Static instruction count, cachegrind instruction count, median time
@@ -249,6 +252,19 @@ Programs use unsigned arithmetic for anything that can wrap and are built with `
 
 ### Cross-check against LLVM's `licm` (E40)
 ✅ `scripts/licm-vs-llvm.sh` (verified: 47 hoists by `custom-licm`, 0 not done by LLVM's `licm`). Each `test/licm-*.ll` and each `test/difftest/*.c` (after `mem2reg`) is loop-simplified once; `-passes=licm` runs on it, then `custom-licm` runs on LLVM's output. Anything still hoisted there is a hoist LLVM did not do. With the speculation check deliberately removed, the script reports 12 such hoists and exits 1. Instructions that LLVM's `licm` deletes as dead or sinks are not compared.
+### Robustness runs (E42, E43)
+✅ `scripts/stress.sh` (verified: 50 passed, 0 failed). For each fixed seed: `llvm-stress-18 --seed=N --size=200`, check the input verifies, `custom-opt -verify-each`, `-passes=verify` on the output, a second `custom-opt` in a fresh `opt`, and `diff -I '^; ModuleID'` of the two outputs. A failing seed is reported, never skipped; with `PIPELINE=no-such-pass` the script reports both seeds as FAIL and exits 1. Override with `SEEDS=...`, `SIZE=...`, `PIPELINE=...`, `PLUGIN=...`, `WORK=...`.
+
+✅ `scripts/asan.sh` (verified: 36 passed). Setup that worked on Ubuntu 24.04 / apt LLVM 18.1.3:
+```
+# plugin only, built with clang++-18 into build/asan:
+-fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g
+# opt-18 itself is not instrumented, so lit runs it through a wrapper (lit --param opt=build/asan/opt-asan.sh):
+LD_PRELOAD="<clang resource dir>/lib/linux/libclang_rt.asan-x86_64.so <same dir>/libclang_rt.ubsan_standalone-x86_64.so"
+ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:exitcode=23   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+```
+Without the preload the plugin does not load (`undefined symbol: __asan_option_detect_stack_use_after_return`). `-fno-sanitize=vptr` because the plugin has no RTTI; `detect_leaks=0` because the uninstrumented `opt` does not free everything at exit.
+
 ✅ `custom-opt` run twice equals once (verified by `lit -v test`, `opt-e41-pipeline.ll`). 🚧 Planned: the same check as its own test for `custom-strength-red` alone (`custom-dce` and `custom-licm` are checked in `dce-e20` and `licm-e2*`).
 
 ## 📈 Benchmarks and Results
@@ -260,7 +276,7 @@ Expectation to verify, not a result: LICM may reduce dynamic instruction counts 
 🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `lib/SimpleLICM.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `scripts/licm-vs-llvm.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `lib/SimpleLICM.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `scripts/licm-vs-llvm.sh`, `scripts/stress.sh`, `scripts/asan.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
 🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
@@ -268,7 +284,7 @@ llvm-opt-passes/
 ├── lib/ (Plugin.cpp, Passes.h, NopPass.cpp, StrengthReduction.cpp, SimpleDCE.cpp, SimpleLICM.cpp)
 ├── test/ (lit.cfg.py, *.ll, difftest/)
 ├── bench/ (kernels/, run.sh, count_ir.py, results.md)
-├── scripts/ (difftest.sh, licm-vs-llvm.sh)
+├── scripts/ (difftest.sh, licm-vs-llvm.sh, stress.sh, asan.sh)
 └── .github/workflows/ci.yml
 ```
 
@@ -311,3 +327,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 6 | `custom-licm` analysis only (LoopInfo, DominatorTree, preheader check, fixed-point set, prints to stderr); 6 test files (E21, E23, E24, E25, E28) | `lit -v test` (29 passed) |
 | 7 | `custom-licm` hoists into the preheader (`moveBefore`), preserves CFG analyses when it changes; 4 new test files (E22, E26, E27, E29), `licm-analysis-only.ll` → `licm-e38-preserved.ll`; `scripts/licm-vs-llvm.sh` (E40) | `lit -v test` (33 passed), `scripts/licm-vs-llvm.sh` (0 extra hoists) |
 | 8 | `custom-opt` = strength-red, licm, dce; 3 test files (E31, E38 for every pass, E39, E41); `scripts/difftest.sh` default is now `loop-simplify,custom-opt` with `-verify-each` | `lit -v test` (36 passed), `scripts/difftest.sh` (6 passed) |
+| 8b | `scripts/stress.sh` (50 fixed `llvm-stress` seeds, E42) and `scripts/asan.sh` (lit under ASan+UBSan, E43); Alive2 not installable | `scripts/stress.sh` (50 passed), `scripts/asan.sh` (36 passed) |
