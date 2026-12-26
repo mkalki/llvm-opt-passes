@@ -17,6 +17,10 @@ extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginIn
                     FPM.addPass(custom::NopPass());
                     return true; // name handled
                   }
+                  if (Name == "custom-strength-red") {
+                    FPM.addPass(custom::StrengthReductionPass());
+                    return true;
+                  }
                   return false; // E3: unknown name, let opt report it
                 });
           }};

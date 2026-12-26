@@ -24,7 +24,8 @@ add_definitions(${LLVM_DEFINITIONS_LIST})
 # MODULE = a plugin that is dlopen()ed by opt, not linked into anything.
 add_library(CustomOptPass MODULE
   lib/Plugin.cpp
-  lib/NopPass.cpp)
+  lib/NopPass.cpp
+  lib/StrengthReduction.cpp)
 
 # E2: apt LLVM is built without RTTI; a plugin with RTTI fails to load in opt.
 if(NOT LLVM_ENABLE_RTTI)
