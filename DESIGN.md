@@ -194,3 +194,26 @@
   neither, so it means building LLVM from source (8 cores, 3.8 GB RAM here) and installing `re2c` (no sudo).
   **Trade-off:** the strength-reduction rewrites are not formally proven; they are covered by lit tests and the
   difftest programs with top-bit values.
+
+## Step 9: benchmarks
+- **Decision:** three self-written kernels modelled on PolyBench (`gemm`, `atax`, `stencil2d` modelled on
+  jacobi-2d), in `uint32_t` with fixed sizes, each printing `checksum: N` as its last line (E34).
+  **Alternative:** download PolyBench/C. Rejected: the task asks for self-written kernels; PolyBench uses
+  `double` (our strength reduction is integer-only) and needs its own harness. **Trade-off:** the kernels are not the
+  real PolyBench code, and the numbers cannot be compared with published PolyBench results.
+- **Decision:** unsigned arithmetic only, `-Wall -Wextra -Werror` (E33). The stencil divides by 4 and `init`
+  uses `% 8`/`% 16`/`% 32`/`% 64`, so `custom-strength-red` has `udiv`/`urem` by 2^k to rewrite. This was chosen
+  on purpose; it makes strength reduction fire but says nothing about how often real code has these patterns.
+- **Decision:** all three pipelines use the same backend command, `llc-18 -O2 --relocation-model=pic`, then
+  `clang-18` to link. **Alternative:** `clang-18 x.ll -o bin`, the command in ARCHITECTURE.md. Rejected for
+  benchmarks: `clang` on a `.ll` file uses `-O0` code generation, so baseline/custom would be compared with a
+  weaker backend than `o2`. **Trade-off:** the backend's own optimizations (machine LICM, LSR) can redo or undo
+  what our IR passes did, which hides IR-level differences. `--relocation-model=pic` is needed because `llc`
+  defaults to static code and Ubuntu's linker builds PIE (the first run failed to link with `R_X86_64_32`).
+- **Decision:** static count = instruction lines inside `define` bodies, by text scan in `bench/count_ir.py`.
+  **Alternative:** a counting pass in the plugin. Rejected: a script is enough and adds no C++.
+  **Trade-off:** depends on `opt` printing one instruction per line.
+- **Decision:** dynamic count = cachegrind `I refs` with `--cache-sim=no`. Time = wall time of the whole process
+  with `date +%s%N`, median of 5. **Trade-off:** time includes `init` and process start-up; on WSL2 it is noisy.
+- **Decision:** `bench/run.sh` overwrites `bench/results.md` with exactly what it printed, and exits 1 on a
+  build failure or a checksum mismatch. **Alternative:** hand-copy the table. Rejected: numbers could drift.

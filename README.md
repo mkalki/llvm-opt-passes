@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` (strength-red, licm, dce, in that order) is registered; its output verifies with `-verify-each`, running it twice equals running it once, and each pass's `PreservedAnalyses` is checked (36 lit tests pass in total). `scripts/difftest.sh` now runs `loop-simplify,custom-opt` (6 pass). `scripts/stress.sh` runs 50 fixed `llvm-stress` seeds through `custom-opt -verify-each` (50 pass), and `scripts/asan.sh` runs the lit suite under ASan+UBSan (36 pass). Alive2 was not installed.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` hoists loop-invariant instructions that are safe to speculate and do not read memory into the loop preheader (33 lit tests pass in total); `scripts/licm-vs-llvm.sh` finds 0 hoists that LLVM's own `licm` does not do, on 16 inputs. `custom-opt` (strength-red, licm, dce, in that order) is registered; its output verifies with `-verify-each`, running it twice equals running it once, and each pass's `PreservedAnalyses` is checked (36 lit tests pass in total). `scripts/difftest.sh` now runs `loop-simplify,custom-opt` (6 pass). `scripts/stress.sh` runs 50 fixed `llvm-stress` seeds through `custom-opt -verify-each` (50 pass), and `scripts/asan.sh` runs the lit suite under ASan+UBSan (36 pass). Alive2 was not installed. `bench/run.sh` measures 3 integer kernels (gemm, atax, stencil2d) under baseline, `custom-opt` and `clang -O2`; all checksums match, and `custom-opt` changes the cachegrind instruction count by 0, +40,000 and +14 (see `bench/results.md`).
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -30,7 +30,7 @@ motion, tested with lit/FileCheck and differential testing and measured on bench
 - ✅ Dead code elimination with a worklist (verified by `lit -v test`, `dce-e15` to `dce-e20`, `dce-crosscheck`, `dce-vs-llvm-dce`)
 - ✅ Loop-invariant code motion with explicit safety rules (verified by `lit -v test`, `licm-e21` to `licm-e29`, `licm-e38`; `scripts/licm-vs-llvm.sh`)
 - 🚧 Prove correctness with FileCheck, idempotence, verification and differential tests
-- 🚧 Measure the effect honestly on PolyBench kernels and integer kernels
+- ✅ Measure the effect honestly on integer kernels modelled on PolyBench (verified by `bench/run.sh`: 3 kernels, all checksums match)
 
 ## 🏗️ Architecture
 🚧 Planned design, confirmed as each pass is built. Details in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -64,8 +64,8 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 | Front end | clang-18 | C to LLVM IR |
 | Testing | lit, FileCheck | Exact IR expectations, positive and negative |
 | Differential testing | Shell scripts, clang, diff | Same output before and after the passes |
-| Benchmarks | PolyBench/C (downloaded, not committed), own integer kernels | LICM and strength-reduction effects |
-| Measurement | valgrind cachegrind, `time` | Deterministic dynamic instruction counts |
+| Benchmarks | Own integer kernels modelled on PolyBench (gemm, atax, stencil2d) | LICM and strength-reduction effects |
+| Measurement | valgrind cachegrind, `date +%s%N` (median of 5) | Deterministic dynamic instruction counts, wall time |
 | CI | GitHub Actions | Build, lit, differential tests |
 
 ## ✨ Key Features
@@ -107,7 +107,7 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ⚠️ Strength-reduction rewrites not proven with Alive2: `alive-tv` needs an LLVM built with RTTI and exceptions, which apt LLVM 18 is not
 
 ### 7. **Benchmarks**
-- 🚧 Static instruction count, cachegrind instruction count, median time
+- ✅ Static IR instruction count, cachegrind instruction count and median of 5 wall times for baseline, `custom-opt` and `clang -O2`, with a checksum check (verified by `bench/run.sh`: all checksums match)
 
 ## 🔧 System Design
 ### Strength reduction: collect first, then rewrite
@@ -268,15 +268,32 @@ Without the preload the plugin does not load (`undefined symbol: __asan_option_d
 ✅ `custom-opt` run twice equals once (verified by `lit -v test`, `opt-e41-pipeline.ll`). 🚧 Planned: the same check as its own test for `custom-strength-red` alone (`custom-dce` and `custom-licm` are checked in `dce-e20` and `licm-e2*`).
 
 ## 📈 Benchmarks and Results
-_No measurements yet._ Results appear here only from `bench/results.md`, with machine, LLVM version and commands.
+Copied from `bench/results.md` (one run of `bash bench/run.sh`, 2026-12-26).
 
-Expectation to verify, not a result: LICM may reduce dynamic instruction counts on loop-heavy kernels; strength reduction may show no change after the backend; `clang -O2` will be far ahead.
+- **Machine:** 11th Gen Intel Core i5-11300H @ 3.10GHz (8 logical CPUs), 3805 MB, WSL2 (Linux 6.18.33.2-microsoft-standard-WSL2)
+- **Toolchain:** Ubuntu LLVM 18.1.3, clang 18.1.3, valgrind 3.22.0
+- **Pipelines:** baseline = `clang -O0 -Xclang -disable-O0-optnone` + `mem2reg,loop-simplify`; custom = baseline + `custom-opt -verify-each`; o2 = `clang -O2`. All three go through `llc-18 -O2 --relocation-model=pic`.
+- **Kernels:** `bench/kernels/` gemm (200×200), atax (1500×1500), stencil2d (400×400, 20 steps), unsigned 32-bit.
+
+| kernel | pipeline | static IR instrs | cachegrind instrs (I refs) | median time of 5 (ms) | checksum |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| atax | baseline | 115 | 45206867 | 20.2 | 6932344195051487744 |
+| atax | custom | 115 | 45206867 | 18.7 | 6932344195051487744 |
+| atax | o2 | 205 | 17082818 | 14.9 | 6932344195051487744 |
+| gemm | baseline | 121 | 57502475 | 13.9 | 17464937708718220288 |
+| gemm | custom | 121 | 57542475 | 20.1 | 17464937708718220288 |
+| gemm | o2 | 130 | 24124655 | 10.6 | 17464937708718220288 |
+| stencil2d | baseline | 175 | 79377473 | 14.8 | 5844146723780398550 |
+| stencil2d | custom | 175 | 79377487 | 15.7 | 5844146723780398550 |
+| stencil2d | o2 | 353 | 23266996 | 13.5 | 5844146723780398550 |
+
+What the table shows: the checksums match for every kernel. `custom-opt` changes the IR (LICM hoists address computations, strength reduction rewrites `udiv`/`urem`/`mul` by 2^k) but not the static count, and after `llc -O2` the cachegrind count is equal (atax) or higher (gemm +40,000, stencil2d +14). `clang -O2` runs 2.4 (gemm) to 3.4 (stencil2d) times fewer instructions than baseline. The wall times are 10 to 20 ms runs on WSL2 and do not follow the instruction counts. ⚠️ Why gemm runs 40,000 more instructions has not been investigated.
 
 ## 🔄 CI
 🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `lib/SimpleLICM.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `scripts/licm-vs-llvm.sh`, `scripts/stress.sh`, `scripts/asan.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `lib/SimpleLICM.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `scripts/licm-vs-llvm.sh`, `scripts/stress.sh`, `scripts/asan.sh`, `bench/kernels/*.c`, `bench/run.sh`, `bench/count_ir.py`, `bench/results.md`, `DESIGN.md`, `LEARNING_LOG.md`.
 🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
@@ -328,3 +345,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 7 | `custom-licm` hoists into the preheader (`moveBefore`), preserves CFG analyses when it changes; 4 new test files (E22, E26, E27, E29), `licm-analysis-only.ll` → `licm-e38-preserved.ll`; `scripts/licm-vs-llvm.sh` (E40) | `lit -v test` (33 passed), `scripts/licm-vs-llvm.sh` (0 extra hoists) |
 | 8 | `custom-opt` = strength-red, licm, dce; 3 test files (E31, E38 for every pass, E39, E41); `scripts/difftest.sh` default is now `loop-simplify,custom-opt` with `-verify-each` | `lit -v test` (36 passed), `scripts/difftest.sh` (6 passed) |
 | 8b | `scripts/stress.sh` (50 fixed `llvm-stress` seeds, E42) and `scripts/asan.sh` (lit under ASan+UBSan, E43); Alive2 not installable | `scripts/stress.sh` (50 passed), `scripts/asan.sh` (36 passed) |
+| 9 | `bench/kernels/` (gemm, atax, stencil2d), `bench/count_ir.py`, `bench/run.sh` (3 pipelines, static count, cachegrind, median of 5, checksum check), `bench/results.md` | `bench/run.sh` (exit 0, all checksums match) |

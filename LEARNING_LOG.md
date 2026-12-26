@@ -170,3 +170,23 @@
 - Alive2 (`alive-tv`) could not be installed: it needs an LLVM built with RTTI and exceptions (apt's has
   neither), so LLVM would have to be built from source, and `re2c` needs sudo. Not proven with Alive2.
 
+
+## Step 9: benchmarks
+- Three kernels (gemm, atax, stencil2d), each built three ways from the same C file: baseline (`-O0` +
+  mem2reg + loop-simplify), custom (baseline + `custom-opt`), and `clang -O2`. All three checksums match for
+  every kernel, so `custom-opt` did not change what the programs compute.
+- Measured (bench/results.md, i5-11300H, WSL2, LLVM 18.1.3): cachegrind instructions custom vs baseline:
+  atax 45,206,867 vs 45,206,867 (equal), gemm 57,542,475 vs 57,502,475 (+40,000), stencil2d 79,377,487 vs
+  79,377,473 (+14). `-O2` is 17,082,818 / 24,124,655 / 23,266,996.
+- `custom-opt` did change the IR in all three kernels: LICM hoisted row-address `zext`+`getelementptr` pairs
+  (8 in `kernel_atax`, 14 in `kernel_gemm`, 28 in `kernel_stencil`) and strength-red rewrote `udiv 4` ->
+  `lshr 2`, `urem 2^k` -> `and`, `mul 2` -> `shl 1`. The static count is unchanged because a move or a
+  one-for-one rewrite keeps the number of instructions, and DCE found nothing to delete.
+- So "the IR changed" and "the machine code runs fewer instructions" are different claims. After `llc -O2`
+  the difference is zero or slightly worse. I did not look at the assembly to find out why gemm runs exactly
+  40,000 (= 200 x 200, the number of times the innermost loop is entered) more instructions. That is open.
+- Wall time does not follow the instruction counts (gemm custom 20.1 ms vs baseline 13.9 ms with 0.07 % more
+  instructions). With runs of 10 to 20 ms on WSL2, the median of 5 is mostly noise; cachegrind is the number
+  to quote.
+- `llc` builds non-PIC code by default; linking it into Ubuntu's default PIE executable fails with
+  `relocation R_X86_64_32 against .bss`. Fix: `llc --relocation-model=pic`.
