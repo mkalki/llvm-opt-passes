@@ -1,0 +1,17 @@
+build/
+*.o
+*.so
+*.out
+.vs/
+__pycache__/
+.lit_test_times.txt
+# Note: *.ll is NOT ignored; test/*.ll files are the tests.
+
+# Agent/process docs kept local
+AGENTS.md
+SKILLS.md
+INTERVIEW_QA.md
+PROMPTS.md
+README_FORMAT.md
+TASKS.md
+INTERVIEW_ANSWERS.md

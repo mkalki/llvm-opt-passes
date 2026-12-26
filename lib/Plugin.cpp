@@ -1,0 +1,23 @@
+#include "Passes.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Support/Compiler.h"
+
+using namespace llvm;
+
+// Called by opt after dlopen() of the plugin (-load-pass-plugin).
+// The lambda registers a callback that opt consults while parsing -passes=...
+extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginInfo() {
+  return {LLVM_PLUGIN_API_VERSION, "CustomOptPass", LLVM_VERSION_STRING,
+          [](PassBuilder &PB) {
+            PB.registerPipelineParsingCallback(
+                [](StringRef Name, FunctionPassManager &FPM,
+                   ArrayRef<PassBuilder::PipelineElement>) {
+                  if (Name == "custom-nop") {
+                    FPM.addPass(custom::NopPass());
+                    return true; // name handled
+                  }
+                  return false; // E3: unknown name, let opt report it
+                });
+          }};
+}
