@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (23 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. LICM is not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (23 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). LICM is not built yet.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -94,7 +94,7 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 
 ### 6. **Correctness Checks**
 - ✅ lit/FileCheck tests for strength reduction of `mul`, `udiv` and `urem`, including negative tests (verified by `lit -v test`)
-- 🚧 Differential tests (baseline vs optimized output)
+- ✅ Differential tests: 6 C programs, baseline vs `custom-strength-red,custom-dce`, same stdout and exit code (verified by `scripts/difftest.sh`: 6 passed, 0 failed). The harness was also seen failing on a deliberately corrupted optimizer, an unknown pass name and a missing plugin
 - 🚧 Idempotence and IR verification tests for every pass
 
 ### 7. **Benchmarks**
@@ -189,7 +189,21 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `dce-vs-llvm-dce.ll` | `custom-dce` output identical to `-passes=dce` | cross-check |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
-🚧 Planned: idempotence (run twice equals once) for every pass, differential tests on C programs, cross-checks against LLVM's own `dce` and `licm`.
+
+### Differential tests
+✅ `scripts/difftest.sh` (verified: 6 passed, 0 failed). For each `test/difftest/*.c`: `clang -O0 -disable-O0-optnone` → `mem2reg,loop-simplify` → either straight to the backend (baseline) or through `custom-strength-red,custom-dce,verify` first (custom). Both binaries run; stdout and exit code must match. Override with `PIPELINE=...`, `PLUGIN=...`, `OPT=...`, `CLANG=...`, `WORK=...`.
+
+| Program | Exercises |
+|---|---|
+| `arith_pow2.c` | 32-bit `*`, `/`, `%` by powers of two (including 2^31); signed `/ 8` and `% 8` on negative values (not rewritten) |
+| `loops.c` | `for`, `while`, `do/while`; Collatz; a loop-invariant `k * 8u` |
+| `nested.c` | 2-deep and 3-deep loops with index arithmetic |
+| `arrays.c` | fill, prefix sum, reverse, histogram, bubble sort |
+| `dead_code.c` | dead chains, a partly dead function, dead values inside a loop |
+| `widths.c` | `uint64_t` ops (i64) and 16-bit values computed in 32 bits |
+
+Programs use unsigned arithmetic for anything that can wrap and are built with `-Wall -Wextra -Werror` (E33). They also ran clean under `-fsanitize=undefined,address` (run by hand, not part of the script).
+🚧 Planned: idempotence (run twice equals once) for every pass, cross-check against LLVM's own `licm`.
 
 ## 📈 Benchmarks and Results
 _No measurements yet._ Results appear here only from `bench/results.md`, with machine, LLVM version and commands.
@@ -200,7 +214,7 @@ Expectation to verify, not a result: LICM may reduce dynamic instruction counts 
 🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `test/lit.cfg.py`, `test/*.ll`, `DESIGN.md`, `LEARNING_LOG.md`.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `test/lit.cfg.py`, `test/*.ll`, `test/difftest/*.c`, `scripts/difftest.sh`, `DESIGN.md`, `LEARNING_LOG.md`.
 🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
@@ -247,3 +261,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 2 | `custom-strength-red` for `mul` by 2^k → `shl`, 10 edge-case test files | `lit -v test` (11 passed) |
 | 3 | `udiv` by 2^k → `lshr`, `urem` by 2^k → `and`; `sdiv`/`srem` untouched; 3 test files (E11, E12) | `lit -v test` (14 passed) |
 | 4 | `custom-dce` worklist pass, `custom-dce-crosscheck` (compares with `isInstructionTriviallyDead`), 9 test files (E15 to E20) | `lit -v test` (23 passed) |
+| 5 | `scripts/difftest.sh` and 6 C programs in `test/difftest/`; baseline vs `custom-strength-red,custom-dce` | `scripts/difftest.sh` (6 passed) |

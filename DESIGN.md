@@ -61,3 +61,21 @@
   mark-and-sweep now. Rejected: out of scope (S2). **Trade-off:** the test must be flipped when S2 is built.
 - **Decision:** unlike LLVM's `dce`, no debug-info salvaging; a removed value named by `dbg.value` becomes `undef`.
 - **Decision:** return `all()` if nothing was erased, else preserve CFG analyses only (no terminator is erased).
+
+## Step 5: differential test harness
+- **Decision:** baseline and custom builds start from the same `ssa.ll` (clang -O0 -disable-O0-optnone, mem2reg,
+  loop-simplify); the custom build adds only `custom-strength-red,custom-dce,verify`. **Alternative:** compare with
+  `clang -O2`. Rejected: -O2 differs for many reasons, so a mismatch would not point at our passes.
+  **Trade-off:** the baseline is unoptimized, so this proves our passes are safe, not that they are useful.
+- **Decision:** the pipeline is an environment variable (`PIPELINE`), default `custom-strength-red,custom-dce`.
+  **Alternative:** hard-code it. Rejected: Prompt 8 switches to `custom-opt`, and a bad pipeline is how I test
+  that the harness can fail. **Trade-off:** one more knob to document.
+- **Decision:** the script keeps going after a failing program and exits 1 at the end with the list of failures.
+  **Alternative:** stop at the first failure. Rejected: one run shows every broken program.
+- **Decision:** a baseline that crashes, times out or prints nothing is reported as an invalid test, not a pass.
+  **Alternative:** compare the two failures. Rejected: two identical crashes would "pass" (E33).
+- **Decision:** each line says whether the IR changed. **Alternative:** silence. Rejected: a pass that does
+  nothing makes every comparison pass trivially.
+- **Decision:** programs use unsigned arithmetic and small signed values, and are built with `-Wall -Wextra -Werror`.
+  **Alternative:** rely on review alone. Rejected: UB makes the comparison meaningless. UBSan/ASan was also run once
+  by hand (not part of the script).

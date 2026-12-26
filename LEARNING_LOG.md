@@ -55,3 +55,18 @@
   no terminator check -> 9 tests fail; no side-effect check -> 3 tests fail.
 - Tooling: run WSL scripts from a file; inline quoting through cmd fails. Output capture of the Windows shell was
   unreliable, so I redirected output to a log file and read it.
+
+## Step 5: differential testing
+- Idea: a correct optimizer changes how a program runs, never what it prints. So build the same program two ways
+  and compare stdout and exit code. The two builds must share every step except our passes.
+- A test that passes proves little unless it can fail. I checked that: replacing `lshr` with `ashr` in the output
+  made `arith_pow2` and `widths` fail, because the inputs include values with the top bit set (0x80000000,
+  0xffffffff). An unknown pass name and a missing plugin also fail the script.
+- Test inputs must reach the corners: top-bit values, 0, 1, max. Small numbers would not have caught `ashr`.
+- Undefined behaviour makes the comparison meaningless, because the compiler may do anything. So: unsigned
+  arithmetic for anything that can wrap, small signed values, constant divisors, every variable initialised.
+- In C, `uint8_t`/`uint16_t` arithmetic is done in `int`, which can overflow (UB). That is why `widths.c` copies the
+  16-bit value into a `uint32_t` first. It also means clang emits i32 operations, not i8/i16.
+- clang at -O0 does not turn `x * 2` into a shift, so before our pass the IR has `mul`; after it, `shl`. The
+  script prints "IR changed" so I can see the pass did something.
+- Tooling again: WSL output only came back reliably when written to a file; I read the file afterwards.
