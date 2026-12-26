@@ -190,3 +190,9 @@
   to quote.
 - `llc` builds non-PIC code by default; linking it into Ubuntu's default PIE executable fails with
   `relocation R_X86_64_32 against .bss`. Fix: `llc --relocation-model=pic`.
+
+## Step 10: CI
+- A workflow file is a list of shell commands that GitHub runs on a clean Ubuntu machine. It catches what my machine hides: a tool installed here but not there, or a file that exists only in my working directory.
+- Before pushing I cloned the repository into a new directory (so only committed files exist) and ran the same commands: configure, build, `lit -v test --param filecheck=...`, `scripts/difftest.sh`. Result: 36 lit tests passed, 6 difftest programs passed.
+- That replay is not the GitHub run. My WSL machine has `FileCheck-18` on `PATH`; whether the runner has it is unknown until the first run. The workflow prints which `FileCheck` it used.
+- Not done: the sanitizer job, because I have not seen it pass on GitHub.

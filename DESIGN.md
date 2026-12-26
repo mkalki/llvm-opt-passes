@@ -217,3 +217,10 @@
   with `date +%s%N`, median of 5. **Trade-off:** time includes `init` and process start-up; on WSL2 it is noisy.
 - **Decision:** `bench/run.sh` overwrites `bench/results.md` with exactly what it printed, and exits 1 on a
   build failure or a checksum mismatch. **Alternative:** hand-copy the table. Rejected: numbers could drift.
+
+## Step 10: CI
+- **Decision:** one job `build-and-test` on `ubuntu-24.04`, triggered by `on: [push, pull_request]`: apt install, `lit`, configure, build, `lit -v test`, `scripts/difftest.sh`. **Alternative:** a job per stage. Rejected: each job would repeat the apt install and the plugin build. **Trade-off:** one failing stage hides the later ones.
+- **Decision:** `lit` is installed in a venv (added to `GITHUB_PATH`). **Alternative:** `pip install lit` as TASKS.md says. Rejected: Ubuntu 24.04's system Python refuses it (PEP 668). This is from the PEP, not from a failure seen on a runner.
+- **Decision:** a step looks for `FileCheck-18` on `PATH`, falls back to `/usr/lib/llvm-18/bin/FileCheck`, fails if neither is executable, and `lit` always gets `--param filecheck=<path>`. **Alternative:** put `/usr/lib/llvm-18/bin` on `PATH`. Rejected: it also puts a second `opt` and `clang` ahead of the `-18` names. `test/lit.cfg.py` is not changed. **Trade-off:** TASKS.md says to decide after the first run; this decides in advance, so the first run must still be read to see which branch ran (the step prints `FileCheck: <path>`).
+- **Decision:** no ASan/UBSan job. `scripts/asan.sh` passes locally (36 tests), but TASKS.md forbids a CI job not seen passing, and the `LD_PRELOAD` setup is the fragile part. **Trade-off:** sanitizers stay a local check until a CI run shows them green.
+- **Decision:** no benchmarks, no `perf`, no cachegrind in CI (timing is noise on shared runners). `valgrind` is installed only because TASKS.md lists it.
