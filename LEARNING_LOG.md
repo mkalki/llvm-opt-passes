@@ -199,3 +199,8 @@
 - First GitHub Actions run (51963986990, commit `961d15d`) is green, so every step, including "Locate tools",
   passed on the runner. Still open: the "Locate tools" log line `FileCheck: <path>` says whether `FileCheck-18`
   was on `PATH` or the `/usr/lib/llvm-18/bin` fallback was used. I have not read that line yet.
+
+## Step 11: README consistency pass and MIT license
+- Learned: a README claim is only as good as the command that proves it. I re-ran lit, difftest, licm-vs-llvm, stress and the ASan lit run in a fresh build directory and copied the numbers from those runs.
+- Learned: strength reduction changes the IR but not the machine code, because the x86 backend already turns mul/udiv/urem by 2k into shifts and masks. -O2 wins by unrolling and vectorizing, which our passes do not do.
+- Found by the check: E1, E2, E32 and E35 have no test. The old README had stale 'planned' markers; they were removed or kept only where the work is really not done.

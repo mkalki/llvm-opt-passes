@@ -224,3 +224,8 @@
 - **Decision:** a step looks for `FileCheck-18` on `PATH`, falls back to `/usr/lib/llvm-18/bin/FileCheck`, fails if neither is executable, and `lit` always gets `--param filecheck=<path>`. **Alternative:** put `/usr/lib/llvm-18/bin` on `PATH`. Rejected: it also puts a second `opt` and `clang` ahead of the `-18` names. `test/lit.cfg.py` is not changed. **Trade-off:** TASKS.md says to decide after the first run; this decides in advance, so the first run must still be read to see which branch ran (the step prints `FileCheck: <path>`).
 - **Decision:** no ASan/UBSan job. `scripts/asan.sh` passes locally (36 tests), but TASKS.md forbids a CI job not seen passing, and the `LD_PRELOAD` setup is the fragile part. **Trade-off:** sanitizers stay a local check until a CI run shows them green.
 - **Decision:** no benchmarks, no `perf`, no cachegrind in CI (timing is noise on shared runners). `valgrind` is installed only because TASKS.md lists it.
+
+## Step 11: README and license
+- **Decision:** README follows the structure the owner pasted in chat for this prompt, not README_FORMAT.md. **Alternative:** keep README_FORMAT.md. Rejected: the owner asked for the new layout explicitly. **Trade-off:** README_FORMAT.md and README.md now disagree; README_FORMAT.md was not edited.
+- **Decision:** MIT license, copyright holder is the git user name mkalki. **Alternative:** a real name. Rejected: none is recorded in the repo.
+- **Decision:** E35 is reported as not covered, not fixed. **Trade-off:** adding the test is a separate prompt.
