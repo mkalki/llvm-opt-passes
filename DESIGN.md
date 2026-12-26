@@ -44,3 +44,20 @@
 - **Decision:** `urem x, 2^k` builds the mask with `APInt::getLowBitsSet(width, k)`. **Alternative:** `ConstantInt::get(Ty, 2^k - 1)` with a 64-bit integer. Rejected: wrong for i128.
 - **Decision:** `udiv`/`urem` by 1 (k = 0) are left alone, same as E4. **Trade-off:** `urem x, 1` (always 0) is not folded; instcombine does that.
 - **Decision:** `sdiv`/`srem` are rejected by the opcode check. **Alternative:** emit the sign-corrected shift sequence. Rejected: more code, listed as S3.
+
+## Step 4: custom-dce
+- **Decision:** worklist in a `SmallSetVector`, seeded with every instruction, popped from the back; operands of an
+  erased instruction are re-inserted. **Alternative:** one backward sweep per block. Rejected: a definition placed
+  after its user in block layout is visited first and never revisited. **Trade-off:** a set plus a vector.
+- **Decision:** copy the instruction operands into a `SmallVector` before `eraseFromParent`. **Alternative:** read
+  `I->operands()` after the erase. Rejected: use-after-free.
+- **Decision:** the dead rule is a shared function `isTriviallyDeadForDCE`: no uses, not a terminator, not an EH pad,
+  not a `DbgInfoIntrinsic`, no `mayHaveSideEffects()`. **Alternative:** call LLVM's `isInstructionTriviallyDead`
+  directly. Rejected: the task is to write and explain our own rule; LLVM's is used as the reference.
+- **Decision:** cross-check as a read-only pass `custom-dce-crosscheck` (prints both verdicts per instruction) plus a
+  lit test that diffs `custom-dce` output against `-passes=dce`. **Alternative:** a standalone C++ tool.
+  Rejected: needs an LLVM link setup the project avoids. **Trade-off:** a debugging pass ships in the plugin.
+- **Decision:** dead phi cycles are left alone and `dce-e19-phi-cycle.ll` asserts they stay. **Alternative:**
+  mark-and-sweep now. Rejected: out of scope (S2). **Trade-off:** the test must be flipped when S2 is built.
+- **Decision:** unlike LLVM's `dce`, no debug-info salvaging; a removed value named by `dbg.value` becomes `undef`.
+- **Decision:** return `all()` if nothing was erased, else preserve CFG analyses only (no terminator is erased).

@@ -37,3 +37,21 @@
 - `udiv`/`urem` are NOT commutative: only a constant on the right is rewritten; `udiv 8, x` is not a shift.
 - Mutation testing again: removing udiv/urem failed `sr-e11-udiv-urem`; accepting `sdiv` failed `sr-e11-signed-untouched`.
 - cmd.exe mangles inline Python, `>` redirects and `^` characters (it dropped the caret from 2^k and created stray files named after code fragments, which I deleted). Write files with the editor tool, run scripts in WSL.
+
+## Step 4: dead code elimination with a worklist
+- A value is dead when it has no uses AND the instruction has no side effects. A store has no uses but must stay.
+- Removing an instruction removes a use of each operand, so operands can become dead: that is why a worklist (not one
+  pass) is needed. Order matters: with the user after its operand in layout, one backward scan is enough; with the
+  user BEFORE the definition in block layout it is not. Mutation test: deleting the re-queue step failed only
+  `dce-e20-erase-order` (block_order), not the simple chain tests. Straight chains hide that bug.
+- Copy operands before `eraseFromParent`; the instruction memory is freed by the erase.
+- A phi and an add that feed only each other are each "used", so use-count DCE keeps them. LLVM's `dce` keeps them
+  too; `adce` (mark live from roots, sweep the rest) removes them.
+- Metadata mentions (`dbg.value(metadata i32 %x)`) are not uses. Erasing %x rewrites the metadata to `undef`.
+- Terminators and landingpads have no uses but are structurally required, so they need explicit checks.
+- Cross-checking against LLVM: on my test inputs `isInstructionTriviallyDead` agreed with our rule on every
+  instruction; that shows agreement on those inputs, not equivalence in general.
+- Mutation results: no re-queue -> `dce-e20` fails; no EH-pad check -> `dce-e17`; no debug check -> `dce-e18`;
+  no terminator check -> 9 tests fail; no side-effect check -> 3 tests fail.
+- Tooling: run WSL scripts from a file; inline quoting through cmd fails. Output capture of the Windows shell was
+  unreliable, so I redirected output to a log file and read it.

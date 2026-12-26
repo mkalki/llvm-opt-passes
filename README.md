@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (14 tests pass). DCE and LICM are not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (23 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. LICM is not built yet.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -27,7 +27,7 @@ motion, tested with lit/FileCheck and differential testing and measured on bench
 ### Core Goals
 - ✅ Build a plugin that loads into `opt-18` without rebuilding LLVM (verified by `lit -v test`, `custom-nop.ll`)
 - ✅ Strength reduction (`mul`, `udiv`, `urem` by powers of two) (verified by `lit -v test`, `sr-e6` to `sr-e14`)
-- 🚧 Dead code elimination with a worklist
+- ✅ Dead code elimination with a worklist (verified by `lit -v test`, `dce-e15` to `dce-e20`, `dce-crosscheck`, `dce-vs-llvm-dce`)
 - 🚧 Loop-invariant code motion with explicit safety rules
 - 🚧 Prove correctness with FileCheck, idempotence, verification and differential tests
 - 🚧 Measure the effect honestly on PolyBench kernels and integer kernels
@@ -80,7 +80,10 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ✅ Not rewritten: `sdiv`/`srem` (including `sdiv -7, 2`), `udiv`/`urem` by 0, 1, 3, -8, a variable, a constant dividend, and vector operands (verified by `lit -v test`, `sr-e11-signed-untouched`, `sr-e12-udiv-not-pow2`)
 
 ### 3. **Dead Code Elimination** (`custom-dce`)
-- 🚧 Worklist removal of instructions that are unused and side-effect free
+- ✅ Worklist removal of instructions that are unused and side-effect free; removing an instruction re-queues its operands (verified by `lit -v test`, `dce-e15-chain`, `dce-e15-partial`, `dce-e20-erase-order`)
+- ✅ Kept: stores, volatile and atomic accesses, calls that may write or not return, terminators, `landingpad`, `llvm.dbg.*` (verified by `lit -v test`, `dce-e16`, `dce-e17`, `dce-e18`)
+- ✅ Output equals LLVM's own `dce` pass on the same IR, and `custom-dce-crosscheck` prints our verdict next to `isInstructionTriviallyDead` for every instruction: 0 disagreements on the test inputs (verified by `lit -v test`, `dce-vs-llvm-dce`, `dce-crosscheck`)
+- ⚠️ Dead phi cycles are NOT removed; `dce-e19-phi-cycle.ll` records this (LLVM's `dce` keeps them too, `adce` removes them)
 
 ### 4. **Loop-Invariant Code Motion** (`custom-licm`)
 - 🚧 Invariance analysis (prints what it would hoist)
@@ -123,7 +126,7 @@ ret i32 %b                          ret i32 %b
 
 | Flow | Status |
 |---|---|
-| DCE worklist: pop, check dead, queue operands, erase | 🚧 planned |
+| DCE worklist: pop, check dead, queue operands, erase | ✅ `lib/SimpleDCE.cpp` |
 | LICM decision tree: invariant? speculatable? reads memory? | 🚧 planned |
 | Pass order in `custom-opt` | 🚧 planned |
 
@@ -142,7 +145,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (14 tests pass).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (23 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -176,6 +179,14 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `sr-e11-udiv-urem.ll` | `udiv` → `lshr`, `urem` → `and` (i8, i32, 2^31, i128, `exact`, a chain) | positive |
 | `sr-e11-signed-untouched.ll` | `sdiv -7, 2`, `sdiv`, `srem`, `sdiv exact` untouched | negative |
 | `sr-e12-udiv-not-pow2.ll` | `udiv`/`urem` by 0, 1, 3, -8, a variable, a constant dividend, a vector: untouched | negative |
+| `dce-e15-chain.ll`, `dce-e15-partial.ll` | dead chains and diamonds removed; live parts, other blocks, nothing-dead case | positive, negative |
+| `dce-e16-side-effects.ll` | store, volatile/atomic, opaque calls, fence kept; plain load, pure call, unordered atomic removed | positive, negative |
+| `dce-e17-terminators.ll` | terminators and `landingpad` kept | negative |
+| `dce-e18-debug-intrinsics.ll` | `llvm.dbg.*` kept; values only named by debug metadata are removed | positive, negative |
+| `dce-e19-phi-cycle.ll` | dead phi cycle stays (current behaviour); `dce` also keeps it, `adce` removes it | limitation |
+| `dce-e20-erase-order.ll` | repeated operand, long chain, user before definition in block order; second run changes nothing | positive |
+| `dce-crosscheck.ll` | our verdict vs `isInstructionTriviallyDead`, per instruction | cross-check |
+| `dce-vs-llvm-dce.ll` | `custom-dce` output identical to `-passes=dce` | cross-check |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
 🚧 Planned: idempotence (run twice equals once) for every pass, differential tests on C programs, cross-checks against LLVM's own `dce` and `licm`.
@@ -189,7 +200,7 @@ Expectation to verify, not a result: LICM may reduce dynamic instruction counts 
 🚧 Planned: GitHub Actions on `ubuntu-24.04` builds the plugin, runs `lit` and `scripts/difftest.sh`. No timing benchmarks in CI.
 
 ## 📁 Project Structure
-✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `test/lit.cfg.py`, `test/*.ll`, `DESIGN.md`, `LEARNING_LOG.md`.
+✅ Exists now: `CMakeLists.txt`, `lib/Plugin.cpp`, `lib/Passes.h`, `lib/NopPass.cpp`, `lib/StrengthReduction.cpp`, `lib/SimpleDCE.cpp`, `test/lit.cfg.py`, `test/*.ll`, `DESIGN.md`, `LEARNING_LOG.md`.
 🚧 Planned: the rest of the layout below.
 ```
 llvm-opt-passes/
@@ -235,3 +246,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 1 | CMake plugin build, `custom-nop`, lit config, one lit test | `lit -v test` |
 | 2 | `custom-strength-red` for `mul` by 2^k → `shl`, 10 edge-case test files | `lit -v test` (11 passed) |
 | 3 | `udiv` by 2^k → `lshr`, `urem` by 2^k → `and`; `sdiv`/`srem` untouched; 3 test files (E11, E12) | `lit -v test` (14 passed) |
+| 4 | `custom-dce` worklist pass, `custom-dce-crosscheck` (compares with `isInstructionTriviallyDead`), 9 test files (E15 to E20) | `lit -v test` (23 passed) |
