@@ -21,6 +21,14 @@ extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo llvmGetPassPluginIn
                     FPM.addPass(custom::StrengthReductionPass());
                     return true;
                   }
+                  if (Name == "custom-dce") {
+                    FPM.addPass(custom::DCEPass());
+                    return true;
+                  }
+                  if (Name == "custom-dce-crosscheck") {
+                    FPM.addPass(custom::DCECrossCheckPass());
+                    return true;
+                  }
                   return false; // E3: unknown name, let opt report it
                 });
           }};
