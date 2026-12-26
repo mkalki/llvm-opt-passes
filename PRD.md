@@ -1,0 +1,35 @@
+# PRD: Out-of-Tree LLVM Optimization Passes
+
+## Goal
+Three small, correct LLVM 18 passes shipped as a plugin, to show how an optimizer reads, analyses and
+rewrites SSA IR, and how such changes are tested and measured honestly.
+
+## Passes and names (loaded with `-load-pass-plugin`)
+| Pass name | What it does |
+|---|---|
+| `custom-strength-red` | `mul x, 2^k` -> `shl x, k`; `udiv x, 2^k` -> `lshr x, k`; `urem x, 2^k` -> `and x, 2^k - 1` |
+| `custom-dce` | Removes instructions that are trivially dead, using a worklist |
+| `custom-licm` | Hoists loop-invariant, safe-to-speculate, non-memory-reading instructions into the preheader |
+| `custom-opt` | Runs strength-red, then licm, then dce |
+| `custom-nop` | Prints function names only (used to prove the plugin loads) |
+
+## Requirements
+- R1: The plugin builds with CMake and loads into `opt-18` via `-load-pass-plugin`.
+- R2: `custom-strength-red` rewrites only the cases in the table, for scalar integer types of any width. It never touches `sdiv`/`srem`, vectors, or non-constant or non-power-of-two operands.
+- R3: `custom-dce` removes an instruction only if it has no uses, is not a terminator, and has no side effects (see EDGE_CASES.md). Removing an instruction re-queues its operands.
+- R4: `custom-licm` hoists an instruction only if ALL of these hold: it is in the loop, all operands are loop-invariant, `isSafeToSpeculativelyExecute` is true, it does not read memory, it is not a PHI or terminator. It skips loops without a preheader.
+- R5: Every pass leaves the module valid (`opt -passes=verify` succeeds) and is idempotent (running it twice gives the same IR as once).
+- R6: Every pass reports `PreservedAnalyses::all()` when it changed nothing, and an honest set otherwise.
+- R7: Each pass has lit/FileCheck tests, including negative tests that prove it does NOT transform unsafe cases.
+- R8: A differential test harness compiles C programs through the baseline and optimized pipelines, runs both, and requires identical output.
+- R9: Benchmarks report static IR instruction count, dynamic instruction count (cachegrind) and median time over 5 runs, all measured, with machine details.
+- R10: CI builds the plugin and runs `lit` on every push.
+- R11: After every build step the agent produces the end-to-end report defined in AGENTS.md.
+
+## Non-goals
+Alias-analysis-based load hoisting, loop passes in the `LoopPassManager`, the legacy pass manager,
+upstreaming to LLVM, vector or floating-point strength reduction, beating `-O2`.
+
+## Done when
+`lit` passes locally and in CI, the differential tests pass on every benchmark program, the README results
+come from real runs, and I can explain every pass, test and number without looking at the code.
