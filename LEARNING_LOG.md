@@ -202,5 +202,29 @@
 
 ## Step 11: README consistency pass and MIT license
 - Learned: a README claim is only as good as the command that proves it. I re-ran lit, difftest, licm-vs-llvm, stress and the ASan lit run in a fresh build directory and copied the numbers from those runs.
-- Learned: strength reduction changes the IR but not the machine code, because the x86 backend already turns mul/udiv/urem by 2k into shifts and masks. -O2 wins by unrolling and vectorizing, which our passes do not do.
+- Learned: strength reduction changes the IR but not the machine code, because the x86 backend already turns mul/udiv/urem by 2^k into shifts and masks. -O2 wins by unrolling and vectorizing, which our passes do not do. (Corrected in the follow-up: vectorizing and inlining were checked, unrolling was not.)
 - Found by the check: E1, E2, E32 and E35 have no test. The old README had stale 'planned' markers; they were removed or kept only where the work is really not done.
+
+## Step 11 follow-up: uncovered edge cases, gemm bisect, RTTI correction
+- A wrong `LLVM_DIR` used to "work": CMake ignored the empty directory, found the system LLVM 18 by itself and
+  overwrote `LLVM_DIR` in the cache. A typo would quietly build against a different LLVM. Now CMake checks the
+  directory I gave before `find_package` and stops with the path. `scripts/cmake-checks.sh` proves the three
+  failure cases in temp directories.
+- I believed apt LLVM had no RTTI because the docs said so. `llvm-config-18 --has-rtti` says `YES`. Lesson: one
+  command beats a remembered fact. The `-fno-rtti` rule was right anyway, because it asks LLVM instead of
+  assuming. The reason written for `-fno-sanitize=vptr` was built on the wrong fact; without the flag the ASan
+  run also passes, so I now say "reason not established".
+- `optnone`: `opt` does not even call our pass on such a function. `-debug-pass-manager` prints
+  `Skipping pass ... due to optnone attribute`. That is why every script uses `-disable-O0-optnone`.
+- `mul i8 %x, -128` is `shl i8 %x, 7`: -128 on i8 is the bit pattern 0x80, a power of two read as unsigned.
+- The gemm +40,000 is one NOP executed 40,000 times. How it was found: change one pass at a time (only LICM adds
+  it), then count executions per machine instruction with callgrind, then read the bytes with `objdump`. LICM
+  changed which register holds a loop counter. `%r8d` needs a prefix byte, two instructions grow by a byte, the
+  inner loop start moves off a 16-byte boundary, and the assembler pads with a 14-byte NOP that runs on every
+  entry to the inner loop (200 × 200 times). Lesson: instruction counts measure layout too, not only
+  optimization.
+- The same binary under two file names gives cachegrind totals 14 apart, so small differences mean nothing.
+- stencil2d's +14 is exactly that: `custom-opt` changed the IR, but `llc -O2` produced byte-identical binaries.
+  Swapping the two files kept the extra count with the name `custom.bin`.
+- Wall time does not follow the NOP: gemm custom is 45% slower in the table but runs only 0.07% more
+  instructions. Short runs on WSL2 are noise.

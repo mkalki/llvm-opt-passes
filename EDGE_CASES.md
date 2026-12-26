@@ -5,7 +5,7 @@ by feature in the "Added cases" section.
 
 ## Plugin
 - E1: Wrong LLVM version or missing `-DLLVM_DIR`: build fails with a clear message (CMake checks for major version 18).
-- E2: Plugin compiled with RTTI while `opt` has none: load error. Build with `-fno-rtti` when LLVM itself was built without RTTI (apt packages are); CMake decides from `LLVM_ENABLE_RTTI`.
+- E2: Plugin compiled with RTTI while `opt` has none: load error. Build with `-fno-rtti` when LLVM itself was built without RTTI; CMake decides from `LLVM_ENABLE_RTTI`. apt LLVM 18.1.3 on Ubuntu 24.04 has RTTI on and exceptions off, so there the flag is not added. (Corrected 2026-12-26: this line used to say apt packages are built without RTTI.)
 - E3: Unknown pass name in `-passes=` returns false from the callback (not an abort).
 
 ## custom-strength-red

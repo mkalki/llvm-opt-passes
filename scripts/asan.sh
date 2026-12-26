@@ -10,7 +10,9 @@
 #     wrapper script (lit --param opt=...) that sets the environment and then runs opt-18.
 #   * UBSan only prints by default and the test would still pass, so it is built with
 #     -fno-sanitize-recover=undefined and halt_on_error=1: a report fails the test.
-#   * -fno-sanitize=vptr: the plugin is built with -fno-rtti, which the vptr check needs.
+#   * -fno-sanitize=vptr: kept from Prompt 8b, reason not established. The old reason ("the
+#     plugin is built with -fno-rtti") is false for apt LLVM 18.1.3, which has RTTI on; without
+#     this flag the suite also passed (39 of 39, 2026-12-26). See DESIGN.md Step 11.
 #
 # Overridable: LLVM_CONFIG (default llvm-config-18), CXX (default clang++-18), BUILD (default build/asan).
 set -eu

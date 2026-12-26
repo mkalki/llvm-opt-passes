@@ -10,7 +10,8 @@
   Rejected: it can load a second copy of LLVM into `opt` and break at run time.
   **Trade-off:** the plugin only works with an `opt` of the same LLVM version, so CMake checks for major version 18.
 - **Decision:** `-fno-rtti` only when LLVM itself was built without RTTI (`LLVM_ENABLE_RTTI` off).
-  **Alternative:** always pass it. Rejected: it would break against an RTTI build. apt packages have no RTTI.
+  **Alternative:** always pass it. Rejected: it would break against an RTTI build. apt LLVM 18.1.3 on Ubuntu
+  24.04 has RTTI on and exceptions off (see "Correction 2026-12-26" in Step 11).
 - **Decision:** `lit.cfg.py` takes `opt`, `filecheck`, `plugin` as `--param` overrides, defaulting to `opt-18`,
   `FileCheck-18` and `build/lib/libCustomOptPass.so`, and fails if the plugin file is missing.
   **Trade-off:** tests cannot silently pass without the plugin.
@@ -187,11 +188,13 @@
   **Trade-off:** a bug inside LLVM triggered by our pass is only seen if our code touches the bad memory.
 - **Decision:** `-fno-sanitize-recover=undefined` plus `UBSAN_OPTIONS=halt_on_error=1`, so a UBSan report
   fails the test. `ASAN_OPTIONS=detect_leaks=0`, because the uninstrumented `opt` does not free everything at
-  exit. `-fno-sanitize=vptr`, because that check needs RTTI and the plugin is built with `-fno-rtti`.
+  exit. `-fno-sanitize=vptr`: reason not established (corrected 2026-12-26, see Step 11; the reason first
+  written here was false).
 - **Decision:** both sanitizers were shown to fire before the clean run was trusted: a use-after-erase planted in
   a copy of `SimpleDCE.cpp` and a signed overflow planted in a copy of `NopPass.cpp` (in `/tmp`, not the repo).
-- **Decision:** Alive2 not used. Its `alive-tv` needs LLVM built with RTTI and exceptions; apt LLVM 18 has
-  neither, so it means building LLVM from source (8 cores, 3.8 GB RAM here) and installing `re2c` (no sudo).
+- **Decision:** Alive2 not attempted. Alive2's README says translation validation needs LLVM built with RTTI and
+  exceptions; apt LLVM 18.1.3 on Ubuntu 24.04 has RTTI on and exceptions off (corrected 2026-12-26, see Step 11),
+  so it means building LLVM from source (8 cores, 3.8 GB RAM here) and installing `re2c` (no sudo).
   **Trade-off:** the strength-reduction rewrites are not formally proven; they are covered by lit tests and the
   difftest programs with top-bit values.
 
@@ -222,10 +225,63 @@
 - **Decision:** one job `build-and-test` on `ubuntu-24.04`, triggered by `on: [push, pull_request]`: apt install, `lit`, configure, build, `lit -v test`, `scripts/difftest.sh`. **Alternative:** a job per stage. Rejected: each job would repeat the apt install and the plugin build. **Trade-off:** one failing stage hides the later ones.
 - **Decision:** `lit` is installed in a venv (added to `GITHUB_PATH`). **Alternative:** `pip install lit` as TASKS.md says. Rejected: Ubuntu 24.04's system Python refuses it (PEP 668). This is from the PEP, not from a failure seen on a runner.
 - **Decision:** a step looks for `FileCheck-18` on `PATH`, falls back to `/usr/lib/llvm-18/bin/FileCheck`, fails if neither is executable, and `lit` always gets `--param filecheck=<path>`. **Alternative:** put `/usr/lib/llvm-18/bin` on `PATH`. Rejected: it also puts a second `opt` and `clang` ahead of the `-18` names. `test/lit.cfg.py` is not changed. **Trade-off:** TASKS.md says to decide after the first run; this decides in advance, so the first run must still be read to see which branch ran (the step prints `FileCheck: <path>`).
-- **Decision:** no ASan/UBSan job. `scripts/asan.sh` passes locally (36 tests), but TASKS.md forbids a CI job not seen passing, and the `LD_PRELOAD` setup is the fragile part. **Trade-off:** sanitizers stay a local check until a CI run shows them green.
+- **Decision:** no ASan/UBSan job. `scripts/asan.sh` passes locally (36 tests at the time; 39 after Step 11), but TASKS.md forbids a CI job not seen passing, and the `LD_PRELOAD` setup is the fragile part. **Trade-off:** sanitizers stay a local check until a CI run shows them green.
 - **Decision:** no benchmarks, no `perf`, no cachegrind in CI (timing is noise on shared runners). `valgrind` is installed only because TASKS.md lists it.
 
 ## Step 11: README and license
 - **Decision:** README follows the structure the owner pasted in chat for this prompt, not README_FORMAT.md. **Alternative:** keep README_FORMAT.md. Rejected: the owner asked for the new layout explicitly. **Trade-off:** README_FORMAT.md and README.md now disagree; README_FORMAT.md was not edited.
 - **Decision:** MIT license, copyright holder is the git user name mkalki. **Alternative:** a real name. Rejected: none is recorded in the repo.
 - **Decision:** E35 is reported as not covered, not fixed. **Trade-off:** adding the test is a separate prompt.
+  (Superseded by the follow-up below, which adds it.)
+
+### Step 11 follow-up (2026-12-26): close uncovered edge cases, gemm bisect
+- **Decision (E1):** `CMakeLists.txt` saves the given `LLVM_DIR` before `find_package`, fails with the path if it
+  is not a directory containing `LLVMConfig.cmake`, and fails if `find_package` ended up with a different
+  directory (compared after `REALPATH`, so `/usr/lib/llvm-18/cmake`, a symlink, still works). An unset `LLVM_DIR`
+  keeps its old message. **Why:** with an empty directory as `LLVM_DIR`, CMake printed
+  `Found LLVM 18.1.3 in /usr/lib/llvm-18/cmake` and succeeded; `find_package` had searched the system and
+  overwritten the cache entry. **Alternative:** `find_package(LLVM REQUIRED CONFIG PATHS ${LLVM_DIR}
+  NO_DEFAULT_PATH)`. Rejected: the explicit check gives one clear message with the path. **Trade-off:** the
+  "changed by find_package" branch is not triggered by any check (the first check already rejects every
+  directory without a config file that I could construct).
+- **Decision (E1/E2 test):** `scripts/cmake-checks.sh` configures in `mktemp -d` directories: no `LLVM_DIR`, an
+  empty directory, a fake `LLVMConfig.cmake` that says 17.0.0, and the real LLVM (checks `-fno-rtti` appears
+  in `build.ninja` exactly when `llvm-config-18 --has-rtti` says `NO`). **Alternative:** lit tests. Rejected:
+  lit runs after a build and needs the plugin; configure checks do not. **Trade-off:** E2's load error is not
+  reproduced (needs an LLVM without RTTI). CMake wraps long messages, so the check matches a one-line prefix.
+- **Decision (E30, E35, E32):** three lit files, `sr-e30-idempotent.ll`, `sr-e35-i8-top-bit.ll`,
+  `opt-e32-optnone.ll`. The second-run checks compare in the same `opt` process and across a fresh `opt`
+  (`diff -I '^; ModuleID'`). `custom-dce` already had its second-run check in `dce-e20-erase-order.ll`, so none was
+  added. E39 was already covered: `opt-e41-pipeline.ll` RUN lines pass `-verify-each`. My first E32 check line
+  was wrong (the real text is `Skipping pass custom::StrengthReductionPass on skipped due to optnone attribute`);
+  the test was fixed, not the pass.
+- **Finding (gemm +40,000):** bisected with the same input and backend for each variant. `custom-strength-red`
+  alone: +0; `custom-licm` alone: +40,000; `custom-dce` alone: -14 with byte-identical binary. Callgrind
+  per-instruction counts show one extra instruction at `0x12e2` executed 40,000 times: a 14-byte alignment NOP
+  before the inner loop header, needed because the register choice after LICM (`%r8d` for a loop counter)
+  makes two instructions one byte longer each. The hoist responsible was not isolated.
+- **Finding (start-up noise):** the same binary run as `baseline.bin` and `dce.bin` gave 57500610 and 57500624
+  I refs. So cachegrind totals move by tens with the file name.
+- **Finding (stencil2d +14):** the `bench/run.sh` binaries `build/bench/stencil2d/baseline.bin` and `custom.bin` are
+  byte-identical (md5 `547386e5df6a7b9ba20be02c04ca6fff`). Rerun in place: 79375041 and 79375050. With the files
+  swapped, the counts stayed with the names (79375041 and 79375050). So the +14 is a start-up effect of the name
+  `custom.bin`, not code. The size (9 now, 14 in the table) differs between runs; why was not examined.
+- **Decision (README):** the bisect is labelled as a separate run from `bench/results.md`, and the gemm wall-time
+  gap (20.1 against 13.9 ms) is called unexplained noise: the NOP is 0.07% of the instructions.
+- **Alive2 source:** Alive2's README was read on 2026-12-26
+  (`raw.githubusercontent.com/AliveToolkit/alive2/master/README.md`): "translation validation requires a build of
+  LLVM with RTTI and exceptions turned on". It describes the current Alive2, built against LLVM main, not a
+  version matched to LLVM 18.
+- **Correction 2026-12-26 (RTTI):** Step 1, Step 8b, AGENTS.md, ARCHITECTURE.md, EDGE_CASES.md E2 and README.md
+  said apt LLVM 18 is built without RTTI ("apt packages have no RTTI"; for Alive2, "apt LLVM 18 has neither"
+  RTTI nor exceptions). On this machine `llvm-config-18 --has-rtti` prints `YES`, `LLVMConfig.cmake` has
+  `set(LLVM_ENABLE_RTTI ON)` (line 282) and `set(LLVM_ENABLE_EH OFF)` (line 275), and `build.ninja` has no
+  `-fno-rtti`. Correct text: apt LLVM 18.1.3 on Ubuntu 24.04 has RTTI on and exceptions off. The conditional
+  `-fno-rtti` rule is kept; it simply does not fire here.
+- **Correction 2026-12-26 (vptr):** Step 8b said `-fno-sanitize=vptr` is needed "because the plugin is built
+  with `-fno-rtti`". It is not built with `-fno-rtti` here. `scripts/asan.sh` with the flag removed (copy in
+  `/tmp`, separate build directory) passed 39 of 39, like the real script. So the reason is not established; the
+  flag is kept unchanged.
+- **Correction 2026-12-26 (README):** the README said o2 has a higher static count than baseline because of
+  unrolling and vectorization. The o2 `.ll` files define only `main` (the rest was inlined), so the counts are
+  not comparable; that argument was removed. Unrolling was not checked.

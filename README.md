@@ -8,19 +8,19 @@ An out-of-tree LLVM 18 plugin (C++17, new pass manager) with three integer optim
 
 | Feature | State | Proof |
 |---|---|---|
-| Plugin loads into `opt-18` (`custom-nop`) | ✅ | `lit -v test`: 36 passed |
-| `custom-strength-red` (`mul`, `udiv`, `urem` by 2^k) | ✅ | `lit -v test`: 36 passed |
-| `custom-dce` (worklist) | ✅ | `lit -v test`: 36 passed |
-| `custom-licm` (hoist into preheader) | ✅ | `lit -v test`: 36 passed; `scripts/licm-vs-llvm.sh`: 47 hoists, 0 not done by LLVM |
+| Plugin loads into `opt-18` (`custom-nop`) | ✅ | `lit -v test`: 39 passed |
+| CMake refuses a missing or wrong `LLVM_DIR` and a non-18 LLVM | ✅ | `scripts/cmake-checks.sh`: 4 passed, 0 failed |
+| `custom-strength-red` (`mul`, `udiv`, `urem` by 2^k) | ✅ | `lit -v test`: 39 passed |
+| `custom-dce` (worklist) | ✅ | `lit -v test`: 39 passed |
+| `custom-licm` (hoist into preheader) | ✅ | `lit -v test`: 39 passed; `scripts/licm-vs-llvm.sh`: 47 hoists, 0 not done by LLVM |
 | `custom-opt` (strength-red, licm, dce) | ✅ | `lit -v test`; `scripts/difftest.sh`: 6 passed |
 | Differential tests (6 C programs) | ✅ | `scripts/difftest.sh`: 6 passed, 0 failed |
 | `llvm-stress` robustness (50 fixed seeds) | ✅ | `scripts/stress.sh`: 50 passed, 0 failed |
-| Lit suite under ASan + UBSan | ✅ | `scripts/asan.sh`: 36 passed |
+| Lit suite under ASan + UBSan | ✅ | `scripts/asan.sh`: 39 passed |
 | Benchmarks (3 kernels) | ✅ | `bench/run.sh`, `bench/results.md`: all checksums match |
 | CI (build, lit, difftest) | ✅ | GitHub Actions run 51963986990, commit `961d15d`: Success |
-| Alive2 proof of the rewrites | ⚠️ not done | needs an LLVM built with RTTI and exceptions |
-| Idempotence test of `custom-strength-red` on its own | 🚧 not written | only `custom-opt` twice is tested (`opt-e41-pipeline.ll`) |
-| Sanitizer job in CI | 🚧 not done | sanitizers are a local check |
+| Alive2 proof of the rewrites | ⚠️ not attempted | Alive2's README (read 2026-12-26 at `raw.githubusercontent.com/AliveToolkit/alive2/master/README.md`) says "Alive2's `opt` and `clang` translation validation requires a build of LLVM with RTTI and exceptions turned on". apt LLVM 18.1.3 has `set(LLVM_ENABLE_EH OFF)` in `LLVMConfig.cmake`. Building Alive2 was not tried |
+| Sanitizer job in CI | 🚧 planned | sanitizers are a local check |
 
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
@@ -38,7 +38,9 @@ opt-18 -passes=loop-simplify                       (every loop gets a preheader)
   v
 opt-18 -load-pass-plugin=libCustomOptPass.so       (our passes)
   v
-llc-18 / clang-18                                  (backend: machine code)
+backend: scripts/difftest.sh  clang-18 out.ll -o bin
+         bench/run.sh         llc-18 -O2 --relocation-model=pic, then clang-18 to link
+                              (clang on a .ll generates code at -O0; DESIGN.md Step 9)
 
 opt ---loads---> libCustomOptPass.so ---registers---> custom-nop
                                                       custom-strength-red
@@ -99,7 +101,7 @@ cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build        # output: build/lib/libCustomOptPass.so
 ```
 
-CMake stops with an error if `LLVM_DIR` is not set or the LLVM major version is not 18. It adds `-fno-rtti` only when LLVM itself was built without RTTI, as the apt packages are.
+CMake stops with an error if `LLVM_DIR` is not set, if it is not a directory containing `LLVMConfig.cmake`, or if the LLVM major version is not 18 (`scripts/cmake-checks.sh`). A stale `LLVM_DIR` in an old `CMakeCache.txt` needs a fresh build directory. CMake adds `-fno-rtti` only when LLVM itself was built without RTTI. apt LLVM 18.1.3 on Ubuntu 24.04 has RTTI on and exceptions off (`llvm-config-18 --has-rtti` prints `YES`), so the flag is not added there.
 
 ## Usage
 
@@ -114,7 +116,8 @@ Pass names: `custom-nop`, `custom-strength-red`, `custom-dce`, `custom-dce-cross
 ## Verification & Testing
 
 ```bash
-lit -v test                  # 36 lit/FileCheck tests
+lit -v test                  # 39 lit/FileCheck tests
+scripts/cmake-checks.sh      # CMake configure checks (E1, E2 decision), in temp directories
 scripts/difftest.sh          # 6 C programs: baseline vs optimized, same stdout and exit code
 scripts/licm-vs-llvm.sh      # our hoists vs LLVM's own licm
 scripts/stress.sh            # 50 fixed llvm-stress seeds through custom-opt -verify-each
@@ -122,19 +125,20 @@ scripts/asan.sh              # lit suite with the plugin built with ASan + UBSan
 bash bench/run.sh            # benchmarks, rewrites bench/results.md
 ```
 
-Results of the last run of these commands (this consistency pass, Ubuntu 24.04 / WSL2, build in a fresh directory):
+Results of the last run of these commands (2026-12-26, Ubuntu 24.04 / WSL2, `build/` configured from scratch):
 
 | Command | Result |
 |---|---|
-| `lit -v test` | `Passed: 36 (100.00%)` |
+| `lit -v test` | `Passed: 39 (100.00%)` |
+| `scripts/cmake-checks.sh` | `cmake-checks: 4 passed, 0 failed` |
 | `scripts/difftest.sh` | `difftest: 6 passed, 0 failed (pipeline: loop-simplify,custom-opt)` |
 | `scripts/licm-vs-llvm.sh` | `total: ours 47 hoists, 0 not done by LLVM's licm` |
 | `scripts/stress.sh` | `stress: 50 passed, 0 failed (pipeline: custom-opt, size: 200)` |
-| `scripts/asan.sh` (lit under the ASan wrapper) | `Passed: 36 (100.00%)` |
+| `scripts/asan.sh` | `Passed: 39 (100.00%)` |
 
 * **Unit Tests:** one lit file per edge case. Every strength-reduction and LICM test also runs `verify` on its output. Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output. Every `licm-e2*` test also checks that a second run changes nothing.
 * **Differential tests:** `test/difftest/*.c` (`arith_pow2`, `arrays`, `dead_code`, `loops`, `nested`, `widths`) go through `clang -O0`, `mem2reg`, `loop-simplify`, then either straight to the backend or through `loop-simplify,custom-opt` first. Programs use unsigned arithmetic for anything that can wrap and are built with `-Wall -Wextra -Werror`. Override with `PIPELINE=...`, `PLUGIN=...`, `OPT=...`, `CLANG=...`, `WORK=...`.
-* **Sanitizers & Tools:** only the plugin is instrumented. The ASan and UBSan runtimes are preloaded into the uninstrumented `opt-18` by a wrapper script. A planted use-after-erase and a planted signed overflow were both reported (DESIGN.md, Step 8b). TSan and Valgrind were not run on the passes; Valgrind is used only for cachegrind in the benchmarks. Alive2 was not run.
+* **Sanitizers & Tools:** only the plugin is instrumented. The ASan and UBSan runtimes are preloaded into the uninstrumented `opt-18` by a wrapper script. A planted use-after-erase and a planted signed overflow were both reported (DESIGN.md, Step 8b). `scripts/asan.sh` builds with `-fno-sanitize=vptr`; the reason for that flag is not established (the suite also passed 39 of 39 without it, DESIGN.md Step 11). TSan and Valgrind were not run on the passes; Valgrind is used only for cachegrind in the benchmarks. Alive2 was not attempted.
 * **What these tests do not prove:** that the rewrites are correct for all inputs (no formal proof); that the `custom-opt` output is optimal; that the passes are safe on code with debug info, EH beyond `landingpad` handling in the tests, or on non-x86 targets.
 
 ### Edge-case coverage (EDGE_CASES.md)
@@ -143,8 +147,8 @@ Results of the last run of these commands (this consistency pass, Ubuntu 24.04 /
 
 | Case | What | Test or script |
 |---|---|---|
-| E1 | Wrong LLVM version / missing `LLVM_DIR` | Not covered by a test. `CMakeLists.txt` has the two `FATAL_ERROR` checks; never run with a bad `LLVM_DIR` |
-| E2 | RTTI mismatch | Not covered by a dedicated test. `CMakeLists.txt` adds `-fno-rtti` when `LLVM_ENABLE_RTTI` is off; every lit test loads the plugin, which would fail on a mismatch |
+| E1 | Missing or wrong `LLVM_DIR`, wrong LLVM version | `scripts/cmake-checks.sh` (no `LLVM_DIR`; an empty directory; a fake LLVM 17 config). The "find_package changed LLVM_DIR" branch in `CMakeLists.txt` is not triggered by any check |
+| E2 | RTTI mismatch | Partly. `scripts/cmake-checks.sh` checks the decision: `-fno-rtti` is on the compile line only if `llvm-config-18 --has-rtti` says `NO`. The load error itself is not covered: reproducing it needs an LLVM built without RTTI, and the apt LLVM here has RTTI on |
 | E3 | Unknown pass name is an error | `custom-nop.ll` |
 | E4 | `mul x, 1` untouched | `sr-e4-mul-one.ll` |
 | E5 | `mul` by 0, 3, -8, variable untouched | `sr-e5-not-pow2.ll` |
@@ -172,20 +176,20 @@ Results of the last run of these commands (this consistency pass, Ubuntu 24.04 /
 | E27 | Calls | `licm-e27-calls.ll` |
 | E28 | Nested loops | `licm-e28-nested.ll` |
 | E29 | Multiple exits | `licm-e29-multi-exit.ll` |
-| E30 | Output verifies, second run changes nothing | second-run check inside `licm-e21` to `licm-e29`; `dce-e20-erase-order.ll`. Not written for `custom-strength-red` alone |
+| E30 | Output verifies, second run changes nothing | `sr-e30-idempotent.ll` (`custom-strength-red`: mul, udiv, urem; same process and fresh `opt`), `sr-e35-i8-top-bit.ll`, `dce-e20-erase-order.ll` (`custom-dce`), second-run check inside `licm-e21` to `licm-e29` |
 | E31 | `custom-opt` with nothing to do returns `all()` | `opt-e31-nothing-to-do.ll` |
-| E32 | `optnone` functions are skipped by `opt` | Not covered by a test. `scripts/difftest.sh` and `bench/run.sh` pass `-disable-O0-optnone`, and no `.ll` test contains `optnone` |
+| E32 | `optnone` functions are skipped by `opt` | `opt-e32-optnone.ll` (`@skipped` keeps its `mul`, `@normal` gets `shl`; `-debug-pass-manager` prints `Skipping pass ... due to optnone attribute`). `scripts/difftest.sh` and `bench/run.sh` pass `-disable-O0-optnone` |
 | E33 | No UB in differential programs | Guard only: `-Wall -Wextra -Werror` in `scripts/difftest.sh` and `bench/run.sh`. No test proves absence of UB |
 | E34 | Benchmark checksums | `bench/run.sh` (exits 1 on a mismatch) |
-| E35 | `mul i8 x, -128` becomes `shl i8 x, 7` | Not covered. No test file contains it; `sr-e8-int-min.ll` covers only i32 2^31 |
+| E35 | `mul i8 x, -128` becomes `shl i8 x, 7` | `sr-e35-i8-top-bit.ll` (also with the constant on the left; `mul i8 x, -8` stays) |
 | E36 | k = 0 untouched for every opcode | `sr-e4-mul-one.ll` (mul), `sr-e12-udiv-not-pow2.ll` (udiv, urem), `sr-e7-widths.ll` (i1) |
 | E37 | Debug value becomes `undef` (limitation) | `dce-e18-debug-intrinsics.ll` |
 | E38 | Preserved analyses | `licm-e38-preserved.ll`, `opt-e38-preserved-each.ll` |
-| E39 | `custom-opt` with `-verify-each` | `opt-e41-pipeline.ll`; also `scripts/difftest.sh`, `scripts/stress.sh` |
+| E39 | `custom-opt` with `-verify-each` | `opt-e41-pipeline.ll` (RUN lines 13, 15 and 19 pass `-verify-each`), `opt-e31-nothing-to-do.ll`; also `scripts/difftest.sh`, `scripts/stress.sh` |
 | E40 | LICM hoists nothing LLVM's `licm` refuses | `scripts/licm-vs-llvm.sh` (script, not lit). DCE equivalent: `dce-vs-llvm-dce.ll`, `dce-crosscheck.ll` |
 | E41 | `custom-opt` twice equals once | `opt-e41-pipeline.ll`, `opt-e31-nothing-to-do.ll` |
 | E42 | `llvm-stress` through `custom-opt -verify-each` | `scripts/stress.sh` |
-| E43 | Lit under ASan/UBSan; optionally Alive2 | `scripts/asan.sh` covers ASan/UBSan. Alive2 not done |
+| E43 | Lit under ASan/UBSan; optionally Alive2 | `scripts/asan.sh` covers ASan/UBSan. Alive2 not attempted (see Status) |
 
 ## Benchmarks & Performance
 
@@ -210,6 +214,8 @@ Copied from `bench/results.md` (one run of `bash bench/run.sh`, 2026-12-26T14:27
 
 All checksums match for every kernel (baseline = custom = o2).
 
+Note on the static column: `bench/count_ir.py` counts the instructions of every function defined in the `.ll` file. The baseline and custom files define `main`, `init` and the kernel. The `-O2` file defines only `main`, because `-O2` inlined the other two into it (checked with `grep '^define'` on each `-O2` file). So the o2 static counts cover `main` only and cannot be compared with the baseline and custom counts.
+
 Change in dynamic instructions (cachegrind `I refs`) against the baseline, computed from the table above:
 
 | Kernel | Baseline | custom | Delta | o2 | Delta |
@@ -224,30 +230,48 @@ Wall times are 10 to 20 ms runs on WSL2 including process start-up and `init`. T
 
 * **What the passes did (checked by running `custom-opt` on each kernel's baseline IR):** LICM hoisted address computations (`kernel_gemm`: 14 hoists, `kernel_atax`: 8, `kernel_stencil`: 28), and strength reduction turned `mul`/`udiv`/`urem` into `shl`/`lshr`/`and` (counts of `mul`, `udiv`, `urem` in the IR, before → after: gemm 9 → 5, atax 5 → 3, stencil2d 7 → 3). So the IR did change. The static instruction count did not, because a hoist moves an instruction and a rewrite swaps one instruction for another.
 * **Why strength reduction cannot show up:** the x86 backend already turns multiplication, unsigned division and unsigned remainder by a power of two into shifts and masks. Check: `llc-18 -O2` on `mul i32 %x, 4`, then `udiv ... 8`, then `urem ... 16`, with none of our passes, prints only `movl`, `shrl`, `andl $15`, `retq`. No `mul` or `div` instruction remains. Our rewrite produces the code the backend would have produced anyway.
-* **Why LICM shows little:** the hoisted values are address computations (GEPs and `zext`) that the backend can also keep out of the loop. This is the likely reason for the flat counts. I did not inspect the machine code to confirm it. DESIGN.md Step 9 lists this as a trade-off of using the same `llc -O2` for all three pipelines.
-* **Unexplained:** gemm runs exactly 40,000 more instructions with `custom`, and stencil2d 14 more. The cause has not been investigated, so none is claimed.
+* **Why LICM shows little:** the hoisted values are address computations (GEPs and `zext`) that `llc -O2` also keeps out of the loop on its own. Checked for gemm only: `llc-18 -O2 -S` of `kernel_gemm` has 44 assembly lines in both the baseline and the custom build, with the same instructions in the same blocks. Only register names differ, and the `A`/`B` base addresses are loaded in the other order. atax and stencil2d were not checked this way. DESIGN.md Step 9 lists this as a trade-off of using the same `llc -O2` for all three pipelines.
+* **gemm +40,000, bisected (2026-12-26, gemm only, the same `mem2reg,loop-simplify` input and the same `llc-18 -O2 --relocation-model=pic` for every variant):**
+
+  | Variant | cachegrind I refs | Delta vs baseline | `kernel_gemm` Ir |
+  | :--- | ---: | ---: | ---: |
+  | baseline | 57500564 | 0 | 56,523,213 |
+  | + `custom-strength-red` only | 57500564 | 0 | 56,523,213 |
+  | + `custom-licm` only | 57540564 | +40,000 | 56,563,213 |
+  | + `custom-dce` only (output IR identical to baseline) | 57500550 | -14 | 56,523,213 |
+  | + `custom-opt` | 57540564 | +40,000 | 56,563,213 |
+
+  The first stage that adds the instructions is `custom-licm`. Per-instruction counts from `valgrind --tool=callgrind --dump-instr=yes` show that the custom build executes one extra instruction, at `0x12e2`, 40,000 times. `objdump -d` shows what it is: a 14-byte alignment NOP (`data16 ... cs nopw 0x0(%rax,%rax,1)`) placed just before the innermost loop header. After LICM, the register allocator picks `%r8d` instead of `%edi` for the middle loop counter. `inc %r8d` and `cmp $0xc7,%r8d` need a REX prefix byte, so they are one byte longer each, and the block in front of the inner loop now ends at `0x12e2` instead of `0x12e0`. The inner loop header is aligned to 16 bytes (`.p2align 4`), so the assembler fills `0x12e2` to `0x12f0` with that NOP. The NOP is on the fall-through path into the inner loop, so it runs once per entry: 200 × 200 = 40,000 times. In the baseline build the header is already at `0x12e0`, so no NOP is needed. The loop body itself (`0x12e0` to `0x12fa` in baseline, `0x12f0` to `0x130a` in custom) executes 8,000,000 times in both builds. Which of the 14 LICM hoists in `kernel_gemm` changes the register choice was not isolated.
+* **stencil2d +14: not code, a file-name effect.** The two stencil2d binaries that `bench/run.sh` built for the table (`build/bench/stencil2d/baseline.bin` and `custom.bin`) are byte-identical: both have md5 `547386e5df6a7b9ba20be02c04ca6fff`. So `custom-opt` changed stencil2d's IR but not its machine code. Run again on 2026-12-26 in that directory, `baseline.bin` gave 79375041 I refs and `custom.bin` 79375050, in two runs. After swapping the files (custom's bytes named `baseline.bin` and the reverse), the counts stayed with the names: 79375041 and 79375050. The extra count belongs to the name `custom.bin`, which means process start-up, not our passes. The difference is 9 in this run and 14 in the table; why the size differs between runs was not examined. The gemm bisect shows the same effect: `custom-dce` produced a byte-identical binary that counted 14 fewer under the name `dce.bin`.
+* **The bisect is a separate run.** The bisect table above comes from its own build in `/tmp`, not from `bench/results.md`. Its totals differ from the table by about 1,900 (baseline 57500564 against 57502475) because the directory and file names differ, which changes the start-up count. The +40,000 delta is the same in both. `bench/results.md` was not changed.
+* **Wall time is not explained by the NOP.** In the table, gemm `custom` takes 20.1 ms against 13.9 ms for baseline, 45% more. The NOP adds 40,000 instructions to 57.5 million, which is 0.07%. So the NOP does not explain the time gap. The gap is unexplained noise: whole-process runs of 10 to 20 ms on WSL2, median of 5. atax shows the opposite direction (`custom` 18.7 ms, baseline 20.2 ms) with identical instruction counts.
 
 ### Why `-O2` is far ahead
 
-`clang -O2` runs the full optimizer on the source IR: it removes the `alloca`/load/store traffic and the `-O0` structure, and it unrolls and vectorizes. In this run, the `-O2` IR of all three kernels contains `<N x i32>` vector types and `llvm.loop.isvectorized` metadata (checked with `grep` on the `-O2` output), and its static instruction count is higher than baseline for atax (205 vs 115) and stencil2d (353 vs 175) while its dynamic count is 2.4 to 3.4 times lower (gemm 2.38×, atax 2.65×, stencil2d 3.41×). That pattern (more code, fewer executed instructions) is what unrolling and vectorization produce. Our passes do none of this: they have no vectorizer, no unroller, no inlining, no load hoisting and no scalar replacement. The gap is expected: beating `-O2` is a non-goal in PRD.md.
+`clang -O2` runs the full optimizer pipeline on the source, not three small passes. Two of its transformations were checked on the `-O2` IR of all three kernels with `grep`. It vectorizes: the files contain `<N x i32>` vector types and `llvm.loop.isvectorized` metadata. It also inlines: only `main` is still defined. It also runs many passes this project does not have (instcombine, GVN, loop strength reduction, unrolling and more), but which of them matter for these kernels was not measured. The result is 2.4 to 3.4 times fewer executed instructions than baseline (gemm 2.38×, atax 2.65×, stencil2d 3.41×). Our passes have no vectorizer, no inliner, no unroller and no load hoisting. The gap is expected: beating `-O2` is a non-goal in PRD.md.
 
 ## Repository Structure
+
+From `dir /b` of the working copy on 2026-12-26 (`build/` is the generated build directory and is not listed).
 
 ```text
 ├── CMakeLists.txt          # plugin build (CustomOptPass shared library)
 ├── lib/                    # Plugin.cpp, Passes.h, NopPass.cpp, StrengthReduction.cpp, SimpleDCE.cpp, SimpleLICM.cpp
-├── test/                   # lit.cfg.py, 36 lit/FileCheck tests (*.ll), difftest/*.c
-├── bench/                  # kernels/, run.sh, count_ir.py, results.md
-├── scripts/                # difftest.sh, licm-vs-llvm.sh, stress.sh, asan.sh
+├── test/                   # lit.cfg.py, 39 lit/FileCheck tests (*.ll), difftest/ (6 C programs)
+├── bench/                  # kernels/ (atax.c, gemm.c, stencil2d.c), run.sh, count_ir.py, results.md
+├── scripts/                # asan.sh, cmake-checks.sh, difftest.sh, licm-vs-llvm.sh, stress.sh
 ├── .github/workflows/      # ci.yml
 ├── DESIGN.md               # decisions, rejected alternatives, trade-offs (wins over other docs)
 ├── ARCHITECTURE.md  PRD.md  EDGE_CASES.md  LEARNING_LOG.md
-└── LICENSE                 # MIT
+├── LICENSE                 # MIT
+├── .gitattributes  .gitignore
+└── local only, excluded by .gitignore (not in a clone):
+    AGENTS.md  TASKS.md  README_FORMAT.md  PROMPTS.md  SKILLS.md  INTERVIEW_QA.md  INTERVIEW_ANSWERS.md
 ```
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push and pull request on `ubuntu-24.04`: apt install, `lit` in a venv, configure, build, `lit -v test`, `scripts/difftest.sh`. GitHub Actions run 51963986990 on commit `961d15d` finished with Success in 58 s (read from the run page). There are no benchmarks and no sanitizer job in CI.
+`.github/workflows/ci.yml` runs on every push and pull request on `ubuntu-24.04`: apt install, `lit` in a venv, configure, build, `lit -v test`, `scripts/difftest.sh`. GitHub Actions run 51963986990 on commit `961d15d` finished with Success in 58 s (read from the run page). There are no benchmarks and no sanitizer job in CI. Open: which `FileCheck` the "Locate tools" step chose (its `FileCheck: <path>` log line) has not been recorded. The CI configure line (`cmake -G Ninja -S . -B build -DLLVM_DIR="$(llvm-config-18 --cmakedir)"`) was re-run locally after the `LLVM_DIR` check was added and still configures and builds. A CI run with that change has not happened yet.
 
 ### Build log
 
@@ -264,7 +288,7 @@ Wall times are 10 to 20 ms runs on WSL2 including process start-up and `init`. T
 | 8b | `scripts/stress.sh`, `scripts/asan.sh` | both scripts |
 | 9 | benchmark kernels, `bench/run.sh`, `bench/results.md` | `bench/run.sh` |
 | 10 | `.github/workflows/ci.yml` | GitHub Actions run 51963986990 |
-| 11 | README consistency pass, `LICENSE` | commands in the table above |
+| 11 | README consistency pass, `LICENSE`. Follow-up: CMake fails on a wrong `LLVM_DIR`; `scripts/cmake-checks.sh` (E1, E2 decision); lit tests for E30, E32, E35; gemm +40,000 bisected to `custom-licm` (alignment NOP); RTTI and `vptr` text corrected | `lit -v test` (39), `scripts/cmake-checks.sh` (4), `scripts/difftest.sh` (6), `scripts/stress.sh` (50), `scripts/asan.sh` (39) |
 
 ## References & Further Reading
 

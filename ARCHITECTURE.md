@@ -19,8 +19,11 @@ lib/SimpleLICM.cpp        custom-licm
 lib/Passes.h              declarations of the pass classes
 test/lit.cfg.py  test/*.ll  test/difftest/*.c
 bench/kernels/*.c  bench/run.sh  bench/count_ir.py  bench/results.md
-scripts/difftest.sh
-scripts/stress.sh         llvm-stress runs (optional, Prompt 8b)
+scripts/difftest.sh       differential tests (baseline vs optimized output)
+scripts/licm-vs-llvm.sh   our LICM hoists vs LLVM's licm (E40)
+scripts/stress.sh         llvm-stress runs (optional, Prompt 8b, E42)
+scripts/asan.sh           lit suite with the plugin built under ASan + UBSan (E43)
+scripts/cmake-checks.sh   CMake configure checks (E1, E2 decision)
 .github/workflows/ci.yml
 DESIGN.md  LEARNING_LOG.md  README.md
 ```
@@ -39,6 +42,9 @@ C source
 - `loop-simplify`: gives each natural loop a dedicated preheader and a single backedge.
 - `-verify-each`: runs the verifier after every pass, so a bad intermediate state is caught at the pass that
   caused it.
+- Backend: `scripts/difftest.sh` uses `clang-18 out.ll -o binary` as shown. `bench/run.sh` uses
+  `llc-18 -O2 --relocation-model=pic` and then `clang-18` to link, because `clang` on a `.ll` file generates code
+  at `-O0` and the benchmark compares against `clang -O2` (DESIGN.md Step 9).
 
 ## Registration skeleton (LLVM 18, new pass manager)
 ```cpp
@@ -58,7 +64,9 @@ Registered names: `custom-nop`, `custom-strength-red`, `custom-dce`, `custom-dce
 `custom-opt` (strength-red, licm, dce, in that order).
 
 CMake finds LLVM with `-DLLVM_DIR=$(llvm-config-18 --cmakedir)` and compiles the plugin with `-fno-rtti` only
-when LLVM itself was built without RTTI (apt packages are; CMake decides from `LLVM_ENABLE_RTTI`).
+when LLVM itself was built without RTTI (CMake decides from `LLVM_ENABLE_RTTI`). apt LLVM 18.1.3 on Ubuntu 24.04
+has RTTI on and exceptions off, so the flag is not added there. A wrong `LLVM_DIR` (no `LLVMConfig.cmake` in it)
+stops the configure with an error instead of falling back to a system LLVM (E1, `scripts/cmake-checks.sh`).
 
 ## Preserved analyses (all passes)
 All three passes change instructions only, never the CFG (LICM moves instructions within an unchanged CFG).
