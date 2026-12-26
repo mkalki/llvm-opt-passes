@@ -1,2 +1,8 @@
 # Keep LF line endings in the repo and working copy so scripts run in WSL and CI.
 * text=auto eol=lf
+
+# GitHub language bar: test IR, difftest programs and benchmark kernels are inputs,
+# not the plugin's source, so linguist does not count them.
+test/**/*.ll         linguist-vendored
+test/difftest/*.c    linguist-vendored
+bench/kernels/*.c    linguist-vendored
