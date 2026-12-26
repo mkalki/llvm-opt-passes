@@ -79,3 +79,33 @@
 - **Decision:** programs use unsigned arithmetic and small signed values, and are built with `-Wall -Wextra -Werror`.
   **Alternative:** rely on review alone. Rejected: UB makes the comparison meaningless. UBSan/ASan was also run once
   by hand (not part of the script).
+## Step 6: LICM analysis only
+- **Decision:** the fixed point is over instructions that are both safe to hoist by kind and have all operands
+  available (outside the loop and dominating the preheader terminator, or already in the set). **Alternative:**
+  compute pure invariance, then filter by safety. Rejected: a user of a load that must stay would be reported as
+  hoistable. **Trade-off:** the set is the "movable set", not the textbook "invariant set".
+- **Decision:** visit loops with `reverse(LI.getLoopsInPreorder())`. **Alternative:** recursion over sub-loops.
+  Rejected: more code for the same order. **Trade-off:** sibling loops come out in reverse source order.
+- **Decision:** each loop looks at all its blocks including inner-loop blocks, so an inner instruction invariant in
+  the outer loop is listed for both (E28). **Alternative:** skip inner blocks like LLVM's licm. Rejected here:
+  nothing is moved, so the outer pass would never see them. **Trade-off:** duplicated lines in the output.
+- **Decision:** `isSafeToSpeculativelyExecute(&I)` with no context instruction. **Alternative:** pass the preheader
+  terminator and the DominatorTree. Rejected: it can accept more, using facts true only near that point.
+- **Decision:** keep the repeat-until-no-change loop although one sweep passes every test (LoopInfo block order is
+  reverse postorder today). **Trade-off:** one extra sweep per loop; no dependence on undocumented order.
+- **Decision:** the pass returns `all()`; it changes nothing.
+## Step 6: LICM analysis only
+- **Decision:** the fixed point is over instructions that are both safe to hoist by kind and have all operands
+  available (outside the loop and dominating the preheader terminator, or already in the set). **Alternative:**
+  compute pure invariance, then filter by safety. Rejected: a user of a load that must stay would be reported as
+  hoistable. **Trade-off:** the set is the "movable set", not the textbook "invariant set".
+- **Decision:** visit loops with `reverse(LI.getLoopsInPreorder())`. **Alternative:** recursion over sub-loops.
+  Rejected: more code for the same order. **Trade-off:** sibling loops come out in reverse source order.
+- **Decision:** each loop looks at all its blocks including inner-loop blocks, so an inner instruction invariant in
+  the outer loop is listed for both (E28). **Alternative:** skip inner blocks like LLVM's licm. Rejected here:
+  nothing is moved, so the outer pass would never see them. **Trade-off:** duplicated lines in the output.
+- **Decision:** `isSafeToSpeculativelyExecute(&I)` with no context instruction. **Alternative:** pass the preheader
+  terminator and the DominatorTree. Rejected: it can accept more, using facts true only near that point.
+- **Decision:** keep the repeat-until-no-change loop although one sweep passes every test (LoopInfo block order is
+  reverse postorder today). **Trade-off:** one extra sweep per loop; no dependence on undocumented order.
+- **Decision:** the pass returns `all()`; it changes nothing.

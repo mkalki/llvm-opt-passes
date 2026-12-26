@@ -70,3 +70,35 @@
 - clang at -O0 does not turn `x * 2` into a shift, so before our pass the IR has `mul`; after it, `shl`. The
   script prints "IR changed" so I can see the pass did something.
 - Tooling again: WSL output only came back reliably when written to a file; I read the file afterwards.
+
+## Step 6: LICM analysis only
+- A pass can be read-only: it asks the analysis manager for `LoopInfo` and the `DominatorTree`, prints, and returns
+  `PreservedAnalyses::all()`. `-debug-pass-manager` shows no `Invalidating analysis` line, which is how I know.
+- `getLoopsInPreorder()` lists a parent before its children. Reversing the list gives innermost first.
+- The preheader is the one outside block that jumps only to the header. Two outside predecessors, or one that also
+  branches elsewhere (a guarded loop), gives null, so the loop is skipped and reported.
+- The set I compute holds only instructions that can really move (safe kind AND operands available). A pure
+  invariance test would accept `add %load, 1` while the load must stay.
+- An outer loop sees inner-loop instructions too. If they only use outer-invariant values, they appear in both lists:
+  they move to the inner preheader, then again to the outer one.
+- I replaced the repeat-until-no-change loop with a single sweep as an experiment and all tests still passed.
+  LoopInfo lists blocks in reverse postorder, so one sweep finds every chain. I could not build an input that
+  needs a second sweep. I kept the loop so correctness does not depend on that undocumented order.
+- Making the pass return `none()` made `licm-analysis-only.ll` fail, so that test can fail.
+- Tooling: ninja on /mnt/c takes about a minute per build; output came back only through a file.
+
+## Step 6: LICM analysis only
+- A pass can be read-only: it asks the analysis manager for `LoopInfo` and the `DominatorTree`, prints, and returns
+  `PreservedAnalyses::all()`. `-debug-pass-manager` shows no `Invalidating analysis` line, which is how I know.
+- `getLoopsInPreorder()` lists a parent before its children. Reversing the list gives innermost first.
+- The preheader is the one outside block that jumps only to the header. Two outside predecessors, or one that also
+  branches elsewhere (a guarded loop), gives null, so the loop is skipped and reported.
+- The set I compute holds only instructions that can really move (safe kind AND operands available). A pure
+  invariance test would accept `add %load, 1` while the load must stay.
+- An outer loop sees inner-loop instructions too. If they only use outer-invariant values, they appear in both lists:
+  they move to the inner preheader, then again to the outer one.
+- I replaced the repeat-until-no-change loop with a single sweep as an experiment and all tests still passed.
+  LoopInfo lists blocks in reverse postorder, so one sweep finds every chain. I could not build an input that
+  needs a second sweep. I kept the loop so correctness does not depend on that undocumented order.
+- Making the pass return `none()` made `licm-analysis-only.ll` fail, so that test can fail.
+- Tooling: ninja on /mnt/c takes about a minute per build; output came back only through a file.

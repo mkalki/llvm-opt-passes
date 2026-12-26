@@ -3,7 +3,7 @@
 Out-of-tree LLVM 18 optimization passes (new pass manager), built as a plugin and loaded into `opt`: strength reduction, dead code elimination and loop-invariant code
 motion, tested with lit/FileCheck and differential testing and measured on benchmark kernels. It exists to show how an optimizer reads, rewrites and legally transforms SSA IR.
 
-**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (23 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). LICM is not built yet.
+**Status:** the plugin builds and loads into `opt-18`; `custom-nop` and `custom-strength-red` (`mul` → `shl`, `udiv` → `lshr`, `urem` → `and`, by a power of two; `sdiv`/`srem` untouched) work, verified by `lit -v test` (29 tests pass). `custom-dce` (worklist dead code elimination) works; dead phi cycles are a documented limitation. `scripts/difftest.sh` compares baseline and `custom-strength-red,custom-dce` builds of 6 C programs (6 pass). `custom-licm` exists as an analysis only: it prints what it would hoist and changes nothing (29 lit tests pass in total); hoisting is not built yet.
 **Legend:** ✅ done and verified · 🚧 planned · ⚠️ known limitation
 
 ## 📋 Table of Contents
@@ -86,7 +86,7 @@ opt ──loads──► libCustomOptPass.so ──registers──► custom-str
 - ⚠️ Dead phi cycles are NOT removed; `dce-e19-phi-cycle.ll` records this (LLVM's `dce` keeps them too, `adce` removes them)
 
 ### 4. **Loop-Invariant Code Motion** (`custom-licm`)
-- 🚧 Invariance analysis (prints what it would hoist)
+- ✅ Invariance analysis: prints what it would hoist to stderr, innermost loop first, skips loops without a preheader, returns `PreservedAnalyses::all()` (verified by `lit -v test`, `licm-e21`, `licm-e23`, `licm-e24`, `licm-e25`, `licm-e28`, `licm-analysis-only`)
 - 🚧 Hoisting into the preheader, only for safe, non-memory-reading instructions
 
 ### 5. **Combined Pipeline** (`custom-opt`)
@@ -145,7 +145,7 @@ cd llvm-opt-passes
 ```
 
 ### Build and Test
-✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (23 tests pass).
+✅ Run on Linux or WSL2 Ubuntu 24.04. Verified by `lit -v test` (29 tests pass).
 ```
 cmake -G Ninja -S . -B build -DLLVM_DIR=$(llvm-config-18 --cmakedir)
 ninja -C build
@@ -187,6 +187,12 @@ opt-18 -load-pass-plugin=build/lib/libCustomOptPass.so -passes='custom-opt' in_s
 | `dce-e20-erase-order.ll` | repeated operand, long chain, user before definition in block order; second run changes nothing | positive |
 | `dce-crosscheck.ll` | our verdict vs `isInstructionTriviallyDead`, per instruction | cross-check |
 | `dce-vs-llvm-dce.ll` | `custom-dce` output identical to `-passes=dce` | cross-check |
+| `licm-e23-invariant-ops.ll` | invariant `add`/`mul`/`shl`/`icmp`/GEP reported; divisor that may be zero, load, opaque call, dependents of them not reported | positive, negative |
+| `licm-e24-chain.ll` | chain `t1 = a+b; t2 = t1*c` reported in dependency order; chain broken by a load | positive, negative |
+| `licm-e25-induction-var.ll` | the loop PHI and everything computed from it not reported; a PHI of invariants not reported | negative |
+| `licm-e21-no-preheader.ll` | two outside predecessors, guarded loop, inner loop without preheader: skipped and reported | negative |
+| `licm-e28-nested.ll` | inner loop printed before outer; inner-only vs both-level invariants; three-deep nest; sibling loops | positive, negative |
+| `licm-analysis-only.ll` | IR identical before and after; no analysis invalidated; function without loops | positive |
 
 Negative tests use `FileCheck --implicit-check-not`, so the forbidden text may not appear anywhere in the output.
 
@@ -262,3 +268,4 @@ A load can change if a store in the loop writes the same address, which needs al
 | 3 | `udiv` by 2^k → `lshr`, `urem` by 2^k → `and`; `sdiv`/`srem` untouched; 3 test files (E11, E12) | `lit -v test` (14 passed) |
 | 4 | `custom-dce` worklist pass, `custom-dce-crosscheck` (compares with `isInstructionTriviallyDead`), 9 test files (E15 to E20) | `lit -v test` (23 passed) |
 | 5 | `scripts/difftest.sh` and 6 C programs in `test/difftest/`; baseline vs `custom-strength-red,custom-dce` | `scripts/difftest.sh` (6 passed) |
+| 6 | `custom-licm` analysis only (LoopInfo, DominatorTree, preheader check, fixed-point set, prints to stderr); 6 test files (E21, E23, E24, E25, E28) | `lit -v test` (29 passed) |
